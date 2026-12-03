@@ -2893,6 +2893,27 @@ export function AppProvider({ children }) {
         console.warn('[STARTUP INVENTORY SYNC]', err.message);
       });
 
+    // Synchronize live sales invoices from PostgreSQL database
+    api.getSalesInvoices()
+      .then(res => {
+        if (res && Array.isArray(res.data)) {
+          const mappedInvoices = res.data.map(inv => ({
+            ...inv,
+            invoiceNumber: inv.invoice_number,
+            purchaseDate: inv.purchase_date,
+            receivedDate: inv.received_date,
+            totalAmount: Number(inv.total_amount || 0),
+            itemsCount: Number(inv.items_count || 0),
+            totalUnits: Number(inv.total_units || 0),
+            encodedBy: inv.encoded_by
+          }));
+          setCanteenSalesInvoices(mappedInvoices);
+        }
+      })
+      .catch(err => {
+        console.warn('[STARTUP INVOICES SYNC]', err.message);
+      });
+
     const token = getStoredToken();
     if (token) {
       api.getMe()
@@ -4228,19 +4249,46 @@ export function AppProvider({ children }) {
     const normalizedNewItem = normalizeInventoryItem(newItem);
 
     setCanteenInventory(prev => [normalizedNewItem, ...prev]);
+
+    if (api.createInventoryItem) {
+      api.createInventoryItem({
+        id: normalizedNewItem.id,
+        barcode: normalizedNewItem.barcode || null,
+        name: normalizedNewItem.name,
+        category: normalizedNewItem.category || 'General',
+        brand: normalizedNewItem.brand || null,
+        company: normalizedNewItem.company || null,
+        size: normalizedNewItem.size || 'Standard',
+        unit: normalizedNewItem.unit || 'Piece',
+        cost_price: normalizedNewItem.costPrice || 0,
+        selling_price: normalizedNewItem.sellingPrice || 0,
+        current_stock: normalizedNewItem.quantity || 0,
+        minimum_stock: normalizedNewItem.reorderLevel || 10,
+        is_box_item: Boolean(normalizedNewItem.hasRetailPiece),
+        pieces_per_box: normalizedNewItem.piecesPerPack || 1,
+        piece_selling_price: normalizedNewItem.retailPiecePrice || 0,
+        expiration_date: normalizedNewItem.expirationDate || null
+      }).catch(err => {
+        console.warn('[CANTEEN CREATE INVENTORY BACKEND SYNC WARNING]', err);
+      });
+    }
+
     showToast(`Added "${normalizedNewItem.name}" (${normalizedNewItem.size}) with ${normalizedNewItem.quantity} units to inventory.`);
     return { success: true, item: normalizedNewItem };
   };
 
   const updateSupplyItem = (id, data) => {
-    if (currentUser && !isCanteen && !isHR) {
-      showToast('Access Denied: Only Canteen Management, HR, or Super Admin can update supplies.', 'error');
+    if (currentUser && !isCanteen && !isHR && !isITAdmin && !isSuperAdmin) {
+      showToast('Access Denied: Only Canteen Management, HR, IT Admin, or Super Admin can update supplies.', 'error');
       return { success: false };
     }
+    const nextQtyVal = data.quantity !== undefined ? Math.max(0, parseInt(data.quantity, 10) || 0) : undefined;
+    const nextReorderVal = data.reorderLevel !== undefined ? Math.max(0, parseInt(data.reorderLevel, 10) || 0) : undefined;
+
     setCanteenInventory(prev => prev.map(item => {
-      if (item.id !== id) return item;
-      const nextQty = data.quantity !== undefined ? Math.max(0, Number(data.quantity)) : item.quantity;
-      const nextReorder = data.reorderLevel !== undefined ? Number(data.reorderLevel) : (item.reorderLevel || 10);
+      if (item.id !== id && item.barcode !== id) return item;
+      const nextQty = nextQtyVal !== undefined ? nextQtyVal : Number(item.quantity ?? item.current_stock ?? 0);
+      const nextReorder = nextReorderVal !== undefined ? nextReorderVal : (item.reorderLevel || 10);
       return normalizeInventoryItem({
         ...item,
         ...data,
@@ -4260,13 +4308,27 @@ export function AppProvider({ children }) {
         current_stock: nextQty,
         currentStock: nextQty,
         reorderLevel: nextReorder,
+        minimum_stock: nextReorder,
         stockStatus: nextQty > nextReorder ? 'In Stock' : (nextQty > 0 ? 'Low Stock' : 'Out of Stock')
       });
     }));
 
+    // Build clean normalized payload so stale snake_case fields or empty date strings never block PostgreSQL update
+    const backendPayload = {
+      ...data,
+      ...(nextQtyVal !== undefined ? { quantity: nextQtyVal, current_stock: nextQtyVal, currentStock: nextQtyVal } : {}),
+      ...(nextReorderVal !== undefined ? { reorderLevel: nextReorderVal, minimum_stock: nextReorderVal } : {}),
+      ...(data.costPrice !== undefined ? { cost_price: Number(data.costPrice) || 0 } : {}),
+      ...(data.sellingPrice !== undefined ? { selling_price: Number(data.sellingPrice) || 0 } : {}),
+      ...(data.retailPiecePrice !== undefined ? { piece_selling_price: Number(data.retailPiecePrice) || 0 } : {}),
+      ...(data.piecesPerPack !== undefined ? { pieces_per_box: Math.max(1, parseInt(data.piecesPerPack, 10) || 1) } : {}),
+      ...(data.hasRetailPiece !== undefined ? { is_box_item: Boolean(data.hasRetailPiece) } : {}),
+      ...(data.expirationDate !== undefined ? { expiration_date: (typeof data.expirationDate === 'string' && data.expirationDate.trim()) ? data.expirationDate.trim() : null } : {})
+    };
+
     // Async sync to backend PostgreSQL if online
     if (api.updateInventoryItem) {
-      api.updateInventoryItem(id, data).catch(err => {
+      api.updateInventoryItem(id, backendPayload).catch(err => {
         console.warn('[CANTEEN UPDATE INVENTORY BACKEND SYNC WARNING]', err);
       });
     }
@@ -4458,10 +4520,12 @@ export function AppProvider({ children }) {
 
         if (matchIdx >= 0) {
           const existing = updated[matchIdx];
-          const newQty = Number(existing.quantity || 0) + Number(lineItem.quantity);
-          updated[matchIdx] = {
+          const newQty = Number(existing.quantity ?? existing.current_stock ?? 0) + Number(lineItem.quantity);
+          updated[matchIdx] = normalizeInventoryItem({
             ...existing,
             quantity: newQty,
+            current_stock: newQty,
+            currentStock: newQty,
             costPrice: lineItem.costPrice > 0 ? lineItem.costPrice : existing.costPrice,
             sellingPrice: lineItem.sellingPrice > 0 ? lineItem.sellingPrice : existing.sellingPrice,
             expirationDate: lineItem.expirationDate || existing.expirationDate,
@@ -4474,11 +4538,11 @@ export function AppProvider({ children }) {
             lastInvoiceNo: normalizedInvoiceNo,
             lastReceivedAt: new Date().toISOString(),
             stockStatus: newQty > (existing.reorderLevel || 10) ? 'In Stock' : 'Low Stock'
-          };
+          });
         } else {
           // New product entering inventory from Sales Invoice
           const newProductId = `PRD-SI-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
-          updated.unshift({
+          updated.unshift(normalizeInventoryItem({
             id: newProductId,
             barcode: lineItem.barcode || '',
             name: lineItem.name,
@@ -4491,6 +4555,8 @@ export function AppProvider({ children }) {
             costPrice: lineItem.costPrice,
             sellingPrice: lineItem.sellingPrice,
             quantity: lineItem.quantity,
+            current_stock: lineItem.quantity,
+            currentStock: lineItem.quantity,
             reorderLevel: 10,
             stockStatus: lineItem.quantity > 10 ? 'In Stock' : 'Low Stock',
             expirationDate: lineItem.expirationDate || '',
@@ -4499,7 +4565,7 @@ export function AppProvider({ children }) {
             isLateEncoded: false,
             encodedAt: new Date().toISOString(),
             notes: `Inbound from Sales Invoice ${normalizedInvoiceNo} (${invoiceData.supplier || 'Direct Supplier'})`
-          });
+          }));
         }
       });
       return updated;
@@ -4515,13 +4581,13 @@ export function AppProvider({ children }) {
     // Prepend to sales invoices
     setCanteenSalesInvoices(prev => [newInvoice, ...prev]);
 
-    // In production, sync to PostgreSQL backend
-    if (getStoredToken() && syncState.status !== 'OFFLINE_READONLY') {
+    // Sync to PostgreSQL backend (also updates canteen_inventory stock server-side)
+    if (syncState.status !== 'OFFLINE_READONLY' && api.createSalesInvoice) {
       const apiInvoicePayload = {
         invoice_number: newInvoice.invoiceNumber,
         supplier: newInvoice.supplier,
-        purchase_date: newInvoice.purchaseDate,
-        received_date: newInvoice.receivedDate,
+        purchase_date: newInvoice.purchaseDate || null,
+        received_date: newInvoice.receivedDate || null,
         payment_method: newInvoice.paymentMethod,
         payment_status: newInvoice.paymentStatus,
         total_amount: newInvoice.totalAmount,
@@ -4539,7 +4605,7 @@ export function AppProvider({ children }) {
           selling_price: it.sellingPrice,
           total_cost: it.totalCost,
           barcode: it.barcode,
-          expiration_date: it.expirationDate
+          expiration_date: it.expirationDate || null
         }))
       };
 
@@ -4575,13 +4641,15 @@ export function AppProvider({ children }) {
             (inv.name && inv.name.toLowerCase().trim() === lineItem.name.toLowerCase().trim())
           );
           if (matchIdx >= 0) {
-            const currentQty = Number(updated[matchIdx].quantity || 0);
+            const currentQty = Number(updated[matchIdx].quantity ?? updated[matchIdx].current_stock ?? 0);
             const revertedQty = Math.max(0, currentQty - Number(lineItem.quantity));
-            updated[matchIdx] = {
+            updated[matchIdx] = normalizeInventoryItem({
               ...updated[matchIdx],
               quantity: revertedQty,
-              stockStatus: revertedQty > (updated[matchIdx].reorderLevel || 10) ? 'In Stock' : 'Low Stock'
-            };
+              current_stock: revertedQty,
+              currentStock: revertedQty,
+              stockStatus: revertedQty > (updated[matchIdx].reorderLevel || 10) ? 'In Stock' : (revertedQty > 0 ? 'Low Stock' : 'Out of Stock')
+            });
           }
         });
         return updated;
@@ -4589,7 +4657,49 @@ export function AppProvider({ children }) {
     }
 
     setCanteenSalesInvoices(prev => prev.filter(inv => inv.id !== id));
+
+    if (api.deleteSalesInvoice) {
+      api.deleteSalesInvoice(targetInvoice.id || targetInvoice.invoiceNumber, revertStock).catch(err => {
+        console.warn('[DELETE INVOICE BACKEND SYNC WARNING]', err);
+      });
+    }
+
     showToast(`Sales Invoice ${targetInvoice.invoiceNumber} removed${revertStock ? ' and inbound quantities reverted' : ''}.`);
+    return { success: true };
+  };
+
+  const resetAllSalesInvoices = async ({ resetStockToZero = false } = {}) => {
+    setCanteenSalesInvoices([]);
+    try {
+      localStorage.setItem('nkb_canteen_sales_invoices', JSON.stringify([]));
+    } catch (e) {}
+
+    if (resetStockToZero) {
+      setCanteenInventory(prev => prev.map(item => normalizeInventoryItem({
+        ...item,
+        quantity: 0,
+        current_stock: 0,
+        currentStock: 0,
+        stockStatus: 'Out of Stock'
+      })));
+    }
+
+    if (api.resetSalesInvoices) {
+      try {
+        await api.resetSalesInvoices({ resetStockToZero });
+      } catch (err) {
+        console.warn('[RESET SALES INVOICES BACKEND SYNC WARNING]', err);
+        showToast(`Warning: Server sales invoice reset error: ${err.message}`, 'error');
+        return { success: false, error: err.message };
+      }
+    }
+
+    showToast(
+      resetStockToZero
+        ? 'All Sales Invoices cleared and all Inventory Stock quantities reset to 0.'
+        : 'All Sales Invoices cleared (empty).',
+      'success'
+    );
     return { success: true };
   };
 
@@ -4825,6 +4935,31 @@ export function AppProvider({ children }) {
       return { success: false, message: 'Staff selection required' };
     }
 
+    // Strict Stock Availability Guard: block purchasing out-of-stock or insufficient-stock items
+    for (const cartItem of items) {
+      const invMatch = canteenInventory.find(inv =>
+        (cartItem.rawId && inv.id === cartItem.rawId) ||
+        (cartItem.id && inv.id === cartItem.id) ||
+        (cartItem.barcode && inv.barcode && cartItem.barcode === inv.barcode) ||
+        (cartItem.pieceBarcode && inv.pieceBarcode && cartItem.pieceBarcode === inv.pieceBarcode)
+      );
+      if (invMatch) {
+        const availStock = Number(invMatch.quantity ?? invMatch.current_stock ?? invMatch.currentStock ?? 0);
+        const packDeduction = (cartItem.isRetailPiece && cartItem.piecesPerPack > 1)
+          ? (Number(cartItem.quantity || 1) / cartItem.piecesPerPack)
+          : Number(cartItem.quantity || 1);
+
+        if (availStock <= 0) {
+          showToast(`Out of Stock: "${invMatch.name}" has 0 stock available. Cannot complete sale.`, 'error');
+          return { success: false, message: `Out of stock: ${invMatch.name}` };
+        }
+        if (availStock < packDeduction) {
+          showToast(`Insufficient Stock: "${invMatch.name}" only has ${availStock} left.`, 'error');
+          return { success: false, message: `Insufficient stock: ${invMatch.name}` };
+        }
+      }
+    }
+
     const staffObj = staffId ? staffList.find(s => s.id === staffId) : null;
     const receiptNo = `RCT-2026-${String(Math.floor(100000 + Math.random() * 900000))}`;
     const subtotal = items.reduce((acc, it) => {
@@ -4855,10 +4990,15 @@ export function AppProvider({ children }) {
         const packDeduction = (soldItem.isRetailPiece && soldItem.piecesPerPack > 1)
           ? (soldItem.quantity / soldItem.piecesPerPack)
           : soldItem.quantity;
-        return {
+        const currQty = Number(inv.quantity ?? inv.current_stock ?? inv.currentStock ?? 0);
+        const remaining = Math.max(0, parseFloat((currQty - packDeduction).toFixed(2)));
+        return normalizeInventoryItem({
           ...inv,
-          quantity: Math.max(0, parseFloat((inv.quantity - packDeduction).toFixed(2)))
-        };
+          quantity: remaining,
+          current_stock: remaining,
+          currentStock: remaining,
+          stockStatus: remaining > (inv.reorderLevel || 10) ? 'In Stock' : (remaining > 0 ? 'Low Stock' : 'Out of Stock')
+        });
       }
       return inv;
     }));
@@ -4989,7 +5129,8 @@ export function AppProvider({ children }) {
         cashier_name: currentUser ? currentUser.name : 'Canteen Cashier',
         timestamp: effectiveDate,
         items: items.map(it => ({
-          item_id: it.id || it.rawId || null,
+          item_id: it.rawId || it.id || null,
+          barcode: it.barcode || null,
           item_name: it.name,
           quantity: it.quantity,
           unit_price: it.unitPrice,
@@ -6138,6 +6279,7 @@ export function AppProvider({ children }) {
         canteenSalesInvoices,
         recordCanteenSalesInvoice,
         deleteCanteenSalesInvoice,
+        resetAllSalesInvoices,
         addSupplyItem,
         updateSupplyItem,
         resetSupplyStock,

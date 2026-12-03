@@ -396,17 +396,59 @@ export default function CanteenScannerTerminal({ onShowReceipt, onShowGatePass }
       }));
     }
     const staples = ['water', 'coffee', 'bread', 'noodles', 'snack', 'biscuit'];
-    const candidates = canteenInventory.filter(item => {
+    const inStockInventory = canteenInventory.filter(item => Number(item.quantity ?? item.current_stock ?? item.currentStock ?? 0) > 0);
+    const pool = inStockInventory.length > 0 ? inStockInventory : canteenInventory;
+    const candidates = pool.filter(item => {
       const n = (item.name || '').toLowerCase();
       return staples.some(s => n.includes(s));
     });
-    return (candidates.length >= 6 ? candidates : canteenInventory).slice(0, 6);
+    return (candidates.length >= 6 ? candidates : pool).slice(0, 6);
   }, [canteenInventory]);
+
+  // Helper to resolve live available stock from canteenInventory
+  const getLiveStockInfo = (item) => {
+    if (!item) return { found: false, stock: 0, invItem: null };
+    const invItem = (canteenInventory || []).find(inv =>
+      (item.rawId && inv.id === item.rawId) ||
+      (item.id && inv.id === item.id) ||
+      (item.barcode && inv.barcode && inv.barcode === item.barcode) ||
+      (item.pieceBarcode && inv.pieceBarcode && inv.pieceBarcode === item.pieceBarcode)
+    );
+    if (invItem) {
+      return {
+        found: true,
+        stock: Number(invItem.quantity ?? invItem.current_stock ?? invItem.currentStock ?? 0),
+        invItem
+      };
+    }
+    const fallbackStock = item.quantity ?? item.current_stock ?? item.currentStock;
+    return {
+      found: fallbackStock !== undefined,
+      stock: Number(fallbackStock ?? 0),
+      invItem: null
+    };
+  };
+
+  // Compute total pack-equivalent quantity already in cart for an item
+  const getUsedStockInCart = (item, excludeCartId = null) => {
+    return cart.reduce((sum, ci) => {
+      if (excludeCartId && ci.id === excludeCartId) return sum;
+      const matches =
+        (item.rawId && (ci.rawId === item.rawId || ci.id === item.rawId)) ||
+        (item.id && (ci.rawId === item.id || ci.id === item.id)) ||
+        (item.barcode && ci.barcode && ci.barcode === item.barcode) ||
+        (item.pieceBarcode && ci.pieceBarcode && ci.pieceBarcode === item.pieceBarcode);
+      if (!matches) return sum;
+      const deduction = (ci.isRetailPiece && ci.piecesPerPack > 1)
+        ? (Number(ci.quantity || 1) / ci.piecesPerPack)
+        : Number(ci.quantity || 1);
+      return sum + deduction;
+    }, 0);
+  };
 
   // Centralized helper to add product to cart with audio & display feedback
   const addItemToCart = (item, tier = 'wholesale', addQty = 1) => {
-    if (!item) return;
-    playBeep('success');
+    if (!item) return false;
 
     const isBoxOrPack = isBoxOrPackItem(item);
     const baseSellingPrice = getEffectiveWholesalePrice(item);
@@ -419,6 +461,38 @@ export default function CanteenScannerTerminal({ onShowReceipt, onShowGatePass }
     const finalName = isRetail ? `${cleanRawName} (Piece)` : cleanRawName;
     const finalSize = isRetail ? 'Piece' : (item.size || item.unit || 'Unit');
     const initialQty = Math.max(1, parseInt(addQty, 10) || 1);
+
+    // Strict Stock Guard: block adding out-of-stock or insufficient-stock items
+    const { found, stock: availStock } = getLiveStockInfo(item);
+    if (found) {
+      const usedInCart = getUsedStockInCart(item);
+      const packNeeded = (isRetail && piecesCount > 1) ? (initialQty / piecesCount) : initialQty;
+      if (availStock <= 0) {
+        playBeep('error');
+        setScanStatusNotice({
+          type: 'error',
+          message: `Out of Stock: "${cleanRawName}" has 0 stock remaining and cannot be purchased.`,
+          timestamp: Date.now()
+        });
+        setBarcodeQuery('');
+        setShowSuggestions(false);
+        setHighlightedIndex(-1);
+        barcodeInputRef.current?.focus();
+        return false;
+      }
+      if (usedInCart + packNeeded > availStock + 0.0001) {
+        playBeep('error');
+        setScanStatusNotice({
+          type: 'error',
+          message: `Insufficient Stock: "${cleanRawName}" only has ${availStock} in stock (already ${usedInCart} in cart).`,
+          timestamp: Date.now()
+        });
+        barcodeInputRef.current?.focus();
+        return false;
+      }
+    }
+
+    playBeep('success');
 
     const hasPromo = Boolean(item.hasMultiBuy || (Number(item.multiBuyQty) > 1 && Number(item.multiBuyPrice) > 0));
     const mQty = parseInt(item.multiBuyQty, 10) || 0;
@@ -615,27 +689,49 @@ export default function CanteenScannerTerminal({ onShowReceipt, onShowGatePass }
   const setRecentItemQuantity = (newQty, targetId = null) => {
     const qty = parseInt(newQty, 10);
     if (isNaN(qty) || qty <= 0) return false;
+    if (cart.length === 0) return false;
 
-    let updatedName = '';
-    let updatedPrice = 0;
+    const targetIdx = targetId 
+      ? cart.findIndex(p => p.id === targetId)
+      : (lastScannedItemId ? cart.findIndex(p => p.id === lastScannedItemId) : cart.length - 1);
+    const effectiveIdx = targetIdx !== -1 ? targetIdx : cart.length - 1;
+    const targetItem = cart[effectiveIdx];
+
+    if (targetItem) {
+      const { found, stock: availStock } = getLiveStockInfo(targetItem);
+      if (found) {
+        const otherUsed = getUsedStockInCart(targetItem, targetItem.id);
+        const packNeeded = (targetItem.isRetailPiece && targetItem.piecesPerPack > 1)
+          ? (qty / targetItem.piecesPerPack)
+          : qty;
+        if (availStock <= 0 || otherUsed + packNeeded > availStock + 0.0001) {
+          playBeep('error');
+          setScanStatusNotice({
+            type: 'error',
+            message: `Insufficient Stock: "${targetItem.name}" only has ${availStock} in stock.`,
+            timestamp: Date.now()
+          });
+          return false;
+        }
+      }
+    }
+
+    let updatedName = targetItem?.name || '';
+    let updatedPrice = targetItem?.unitPrice || 0;
 
     setCart(prev => {
       if (prev.length === 0) return prev;
-      const targetIdx = targetId 
+      const idx = targetId 
         ? prev.findIndex(p => p.id === targetId)
         : (lastScannedItemId ? prev.findIndex(p => p.id === lastScannedItemId) : prev.length - 1);
-      
-      const effectiveIdx = targetIdx !== -1 ? targetIdx : prev.length - 1;
+      const effIdx = idx !== -1 ? idx : prev.length - 1;
       const copy = [...prev];
-      const targetItem = copy[effectiveIdx];
-      updatedName = targetItem.name;
-      updatedPrice = targetItem.unitPrice;
-
-      copy[effectiveIdx] = {
-        ...targetItem,
+      const itemObj = copy[effIdx];
+      copy[effIdx] = {
+        ...itemObj,
         quantity: qty
       };
-      setLastScannedItemId(targetItem.id);
+      setLastScannedItemId(itemObj.id);
       return copy;
     });
 
@@ -1072,6 +1168,29 @@ export default function CanteenScannerTerminal({ onShowReceipt, onShowGatePass }
   };
 
   const handleUpdateQuantity = (id, delta) => {
+    if (delta > 0) {
+      const targetItem = cart.find(c => c.id === id);
+      if (targetItem) {
+        const { found, stock: availStock } = getLiveStockInfo(targetItem);
+        if (found) {
+          const nextQty = (targetItem.quantity || 1) + delta;
+          const otherUsed = getUsedStockInCart(targetItem, targetItem.id);
+          const packNeeded = (targetItem.isRetailPiece && targetItem.piecesPerPack > 1)
+            ? (nextQty / targetItem.piecesPerPack)
+            : nextQty;
+          if (availStock <= 0 || otherUsed + packNeeded > availStock + 0.0001) {
+            playBeep('error');
+            setScanStatusNotice({
+              type: 'error',
+              message: `Insufficient Stock: "${targetItem.name}" only has ${availStock} in stock.`,
+              timestamp: Date.now()
+            });
+            return;
+          }
+        }
+      }
+    }
+
     setCart(prev => prev.map(item => {
       if (item.id === id) {
         const next = (item.quantity || 1) + delta;
@@ -1699,13 +1818,20 @@ export default function CanteenScannerTerminal({ onShowReceipt, onShowGatePass }
                     </span>
                   </div>
 
-                  {productSuggestions.map((item, idx) => (
+                  {productSuggestions.map((item, idx) => {
+                    const availStock = Number(item.quantity ?? item.current_stock ?? item.currentStock ?? 0);
+                    const isOutOfStock = availStock <= 0;
+                    return (
                     <div
                       key={item.id || item.barcode}
                       onClick={() => addItemToCart(item)}
                       onMouseEnter={() => setHighlightedIndex(idx)}
-                      className={`p-3 flex items-center justify-between gap-3 cursor-pointer transition ${
-                        highlightedIndex === idx ? 'bg-cyan-50/90 border-l-4 border-l-cyan-600' : 'hover:bg-slate-50'
+                      className={`p-3 flex items-center justify-between gap-3 transition ${
+                        isOutOfStock
+                          ? 'bg-rose-50/30 opacity-85 cursor-not-allowed'
+                          : highlightedIndex === idx
+                          ? 'bg-cyan-50/90 border-l-4 border-l-cyan-600 cursor-pointer'
+                          : 'hover:bg-slate-50 cursor-pointer'
                       }`}
                     >
                       <div className="min-w-0 flex-1">
@@ -1780,24 +1906,34 @@ export default function CanteenScannerTerminal({ onShowReceipt, onShowGatePass }
                           <div className="flex flex-col sm:flex-row gap-1">
                             <button
                               type="button"
+                              disabled={isOutOfStock}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 addItemToCart(item, 'wholesale');
                               }}
-                              className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[10px] font-bold flex items-center gap-1 shadow-xs transition cursor-pointer"
-                              title={`Add wholesale ${item.unit || 'pack'}`}
+                              className={`px-2.5 py-1.5 rounded-lg text-[10px] font-bold flex items-center gap-1 shadow-xs transition ${
+                                isOutOfStock
+                                  ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                                  : 'bg-slate-900 hover:bg-slate-800 text-white cursor-pointer'
+                              }`}
+                              title={isOutOfStock ? 'Out of stock' : `Add wholesale ${item.unit || 'pack'}`}
                             >
-                              <Boxes className="h-3 w-3 text-cyan-400" />
-                              <span>+{item.unit || 'Pack'}</span>
+                              <Boxes className={`h-3 w-3 ${isOutOfStock ? 'text-slate-400' : 'text-cyan-400'}`} />
+                              <span>{isOutOfStock ? 'No Stock' : `+${item.unit || 'Pack'}`}</span>
                             </button>
                             <button
                               type="button"
+                              disabled={isOutOfStock}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 addItemToCart(item, 'retail_piece');
                               }}
-                              className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-[10px] font-black flex items-center gap-1 shadow-xs transition cursor-pointer"
-                              title="Add single piece at retail price"
+                              className={`px-2.5 py-1.5 rounded-lg text-[10px] font-black flex items-center gap-1 shadow-xs transition ${
+                                isOutOfStock
+                                  ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                                  : 'bg-amber-500 hover:bg-amber-600 text-slate-950 cursor-pointer'
+                              }`}
+                              title={isOutOfStock ? 'Out of stock' : 'Add single piece at retail price'}
                             >
                               <Tag className="h-3 w-3" />
                               <span>+Piece (Retail)</span>
@@ -1805,14 +1941,19 @@ export default function CanteenScannerTerminal({ onShowReceipt, onShowGatePass }
                             {hasMultiBuyPromo(item) && (
                               <button
                                 type="button"
+                                disabled={isOutOfStock}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   addItemToCart(item, 'retail_piece', item.multiBuyQty);
                                 }}
-                                className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black flex items-center gap-1 shadow-xs transition cursor-pointer"
-                                title={`Add promo bundle (${item.multiBuyQty} pcs for ₱${Number(item.multiBuyPrice).toFixed(2)})`}
+                                className={`px-2.5 py-1.5 rounded-lg text-[10px] font-black flex items-center gap-1 shadow-xs transition ${
+                                  isOutOfStock
+                                    ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                                    : 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
+                                }`}
+                                title={isOutOfStock ? 'Out of stock' : `Add promo bundle (${item.multiBuyQty} pcs for ₱${Number(item.multiBuyPrice).toFixed(2)})`}
                               >
-                                <Sparkles className="h-3 w-3 text-emerald-200" />
+                                <Sparkles className={`h-3 w-3 ${isOutOfStock ? 'text-slate-400' : 'text-emerald-200'}`} />
                                 <span>+{item.multiBuyQty} Promo</span>
                               </button>
                             )}
@@ -1836,26 +1977,43 @@ export default function CanteenScannerTerminal({ onShowReceipt, onShowGatePass }
                           <div className="flex items-center gap-1">
                             <button
                               type="button"
+                              disabled={isOutOfStock}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 addItemToCart(item);
                               }}
-                              className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold flex items-center gap-1 shadow-sm transition cursor-pointer"
+                              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 shadow-sm transition ${
+                                isOutOfStock
+                                  ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                                  : 'bg-slate-900 hover:bg-slate-800 text-white cursor-pointer'
+                              }`}
+                              title={isOutOfStock ? 'Out of stock — cannot purchase' : 'Add to cart'}
                             >
-                              <Plus className="h-3 w-3" />
-                              Add
+                              {isOutOfStock ? (
+                                <span>No Stock</span>
+                              ) : (
+                                <>
+                                  <Plus className="h-3 w-3" />
+                                  Add
+                                </>
+                              )}
                             </button>
                             {hasMultiBuyPromo(item) && (
                               <button
                                 type="button"
+                                disabled={isOutOfStock}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   addItemToCart(item, 'wholesale', item.multiBuyQty);
                                 }}
-                                className="px-2 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black flex items-center gap-1 shadow-sm transition cursor-pointer"
-                                title={`Add promo bundle (${item.multiBuyQty} pcs for ₱${Number(item.multiBuyPrice).toFixed(2)})`}
+                                className={`px-2 py-1.5 rounded-lg text-[10px] font-black flex items-center gap-1 shadow-sm transition ${
+                                  isOutOfStock
+                                    ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                                    : 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
+                                }`}
+                                title={isOutOfStock ? 'Out of stock' : `Add promo bundle (${item.multiBuyQty} pcs for ₱${Number(item.multiBuyPrice).toFixed(2)})`}
                               >
-                                <Sparkles className="h-3 w-3 text-emerald-200" />
+                                <Sparkles className={`h-3 w-3 ${isOutOfStock ? 'text-slate-400' : 'text-emerald-200'}`} />
                                 <span>+{item.multiBuyQty} Promo</span>
                               </button>
                             )}
@@ -1863,7 +2021,8 @@ export default function CanteenScannerTerminal({ onShowReceipt, onShowGatePass }
                         </div>
                       )}
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </form>

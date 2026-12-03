@@ -18,6 +18,8 @@ import {
   getVoidLogs,
   getSalesInvoices,
   createSalesInvoice,
+  deleteSalesInvoice,
+  resetSalesInvoices,
   getMfgProducts,
   createMfgProduct
 } from '../controllers/canteenController.js';
@@ -27,9 +29,13 @@ const router = Router();
 
 // Public catalog and live stock reading for POS Terminals & Kiosks
 router.get('/inventory', getInventory);
-// Direct terminal stock reset & adjustment (accessible for POS terminals & kiosks)
+// Direct terminal stock & inbound invoice management (accessible for POS terminals & Canteen Hub)
 router.post('/inventory/reset-stock', resetInventoryStock);
 router.put('/inventory/:id', updateInventoryItem);
+router.get('/invoices', getSalesInvoices);
+router.post('/invoices', createSalesInvoice);
+router.post('/invoices/reset', resetSalesInvoices);
+router.delete('/invoices/:id', deleteSalesInvoice);
 
 router.use(authenticateToken);
 
@@ -37,10 +43,6 @@ const CANTEEN_ROLES = ['admin', 'canteen', 'canteen_manager', 'canteen_admin', '
 
 // Inventory mutations
 router.post('/inventory', requireRole(...CANTEEN_ROLES), createInventoryItem);
-
-// Inbound Sales Invoices
-router.get('/invoices', getSalesInvoices);
-router.post('/invoices', requireRole(...CANTEEN_ROLES), createSalesInvoice);
 
 // POS & Receipts
 router.get('/receipts', getReceipts);

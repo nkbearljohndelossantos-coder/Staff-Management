@@ -103,19 +103,32 @@ export const updateInventoryItem = async (req, res) => {
     const body = req.body || {};
     const updates = { ...body };
 
-    // Support camelCase aliases from frontend
-    if (updates.costPrice !== undefined && updates.cost_price === undefined) updates.cost_price = updates.costPrice;
-    if (updates.sellingPrice !== undefined && updates.selling_price === undefined) updates.selling_price = updates.sellingPrice;
-    if (updates.unitPrice !== undefined && updates.selling_price === undefined) updates.selling_price = updates.unitPrice;
-    if (updates.quantity !== undefined && updates.current_stock === undefined) updates.current_stock = updates.quantity;
-    if (updates.currentStock !== undefined && updates.current_stock === undefined) updates.current_stock = updates.currentStock;
-    if (updates.reorderLevel !== undefined && updates.minimum_stock === undefined) updates.minimum_stock = updates.reorderLevel;
-    if (updates.retailPiecePrice !== undefined && updates.piece_selling_price === undefined) updates.piece_selling_price = updates.retailPiecePrice;
-    if (updates.piecesPerPack !== undefined && updates.pieces_per_box === undefined) updates.pieces_per_box = updates.piecesPerPack;
-    if (updates.hasRetailPiece !== undefined && updates.is_box_item === undefined) updates.is_box_item = updates.hasRetailPiece;
-    if (updates.isBoxItem !== undefined && updates.is_box_item === undefined) updates.is_box_item = updates.isBoxItem;
-    if (updates.expirationDate !== undefined && updates.expiration_date === undefined) updates.expiration_date = updates.expirationDate;
-    if (updates.isActive !== undefined && updates.is_active === undefined) updates.is_active = updates.isActive;
+    // Always prioritize edited camelCase fields from frontend over any stale snake_case fields
+    if (updates.costPrice !== undefined) updates.cost_price = Number(updates.costPrice) || 0;
+    if (updates.sellingPrice !== undefined) updates.selling_price = Number(updates.sellingPrice) || 0;
+    else if (updates.unitPrice !== undefined && updates.selling_price === undefined) updates.selling_price = Number(updates.unitPrice) || 0;
+
+    if (updates.quantity !== undefined) {
+      updates.current_stock = Math.max(0, parseInt(updates.quantity, 10) || 0);
+    } else if (updates.currentStock !== undefined) {
+      updates.current_stock = Math.max(0, parseInt(updates.currentStock, 10) || 0);
+    } else if (updates.current_stock !== undefined) {
+      updates.current_stock = Math.max(0, parseInt(updates.current_stock, 10) || 0);
+    }
+
+    if (updates.reorderLevel !== undefined) updates.minimum_stock = Math.max(0, parseInt(updates.reorderLevel, 10) || 0);
+    if (updates.retailPiecePrice !== undefined) updates.piece_selling_price = Number(updates.retailPiecePrice) || 0;
+    if (updates.piecesPerPack !== undefined) updates.pieces_per_box = Math.max(1, parseInt(updates.piecesPerPack, 10) || 1);
+    if (updates.hasRetailPiece !== undefined) updates.is_box_item = Boolean(updates.hasRetailPiece);
+    else if (updates.isBoxItem !== undefined) updates.is_box_item = Boolean(updates.isBoxItem);
+    if (updates.expirationDate !== undefined) updates.expiration_date = updates.expirationDate;
+    if (updates.isActive !== undefined) updates.is_active = Boolean(updates.isActive);
+
+    // Sanitize date column: PostgreSQL DATE rejects empty string ""
+    if (updates.expiration_date !== undefined) {
+      const cleanDate = typeof updates.expiration_date === 'string' ? updates.expiration_date.trim() : updates.expiration_date;
+      updates.expiration_date = cleanDate ? cleanDate : null;
+    }
 
     const allowed = [
       'barcode', 'name', 'category', 'brand', 'company', 'size', 'unit',
@@ -154,7 +167,7 @@ export const updateInventoryItem = async (req, res) => {
     res.json({ success: true, data: result.rows[0] });
   } catch (error) {
     console.error('[CANTEEN UPDATE_INVENTORY ERROR]', error);
-    res.status(500).json({ success: false, error: 'Failed to update inventory item' });
+    res.status(500).json({ success: false, error: 'Failed to update inventory item: ' + error.message });
   }
 };
 
@@ -356,6 +369,38 @@ export const createReceipt = async (req, res) => {
     const txTimestamp = timestamp || new Date().toISOString();
     const parsedTotal = Number(total_amount || 0).toFixed(2);
 
+    // 0. Strict Stock Availability Validation (prevent purchasing out-of-stock items)
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      const itemId = it.item_id || null;
+      const itemBarcode = it.barcode || null;
+      const itemQty = Math.max(1, Math.ceil(Number(it.quantity || 1)));
+      if (itemId || itemBarcode) {
+        const stockCheck = await client.query(
+          `SELECT id, name, current_stock FROM canteen_inventory WHERE id = $1 OR ($2::varchar IS NOT NULL AND barcode = $2) LIMIT 1 FOR UPDATE`,
+          [itemId || '', itemBarcode || null]
+        );
+        if (stockCheck.rows.length > 0) {
+          const invRow = stockCheck.rows[0];
+          const avail = Number(invRow.current_stock || 0);
+          if (avail <= 0) {
+            await client.query('ROLLBACK');
+            return res.status(400).json({
+              success: false,
+              error: `Out of stock: "${invRow.name}" has 0 stock remaining.`
+            });
+          }
+          if (avail < itemQty) {
+            await client.query('ROLLBACK');
+            return res.status(400).json({
+              success: false,
+              error: `Insufficient stock for "${invRow.name}": only ${avail} left (requested ${itemQty}).`
+            });
+          }
+        }
+      }
+    }
+
     // 1. Insert Receipt
     const receiptInsertSql = `
       INSERT INTO canteen_receipts (
@@ -394,13 +439,14 @@ export const createReceipt = async (req, res) => {
         [`ri-${receiptId}-${i}`, receiptId, itemId, it.item_name || 'Item', itemQty, unitPrice, totalPrice]
       );
 
-      // Deduct stock if itemId exists
-      if (itemId) {
+      // Deduct stock if itemId or barcode exists
+      const lookupKey = itemId || it.barcode || null;
+      if (lookupKey) {
         await client.query(
           `UPDATE canteen_inventory
            SET current_stock = GREATEST(0, current_stock - $1), updated_at = NOW()
-           WHERE id = $2`,
-          [Math.ceil(itemQty), itemId]
+           WHERE id = $2 OR barcode = $2`,
+          [Math.ceil(itemQty), lookupKey]
         );
       }
     }
@@ -690,8 +736,14 @@ export const createSalesInvoice = async (req, res) => {
     let totalUnits = 0;
     items.forEach(it => { totalUnits += Number(it.quantity || 1); });
 
+    const cleanDateOrNull = (val) => {
+      if (!val || typeof val !== 'string') return val || null;
+      const trimmed = val.trim();
+      return trimmed ? trimmed : null;
+    };
+
     const invRes = await client.query(invSql, [
-      invoiceId, invNum, supplier || 'General Supplier', purchase_date || null, received_date || null,
+      invoiceId, invNum, supplier || 'General Supplier', cleanDateOrNull(purchase_date), cleanDateOrNull(received_date),
       payment_method, payment_status, parsedTotal, items.length,
       Math.ceil(totalUnits), encoded_by || 'Staff', notes || null
     ]);
@@ -699,19 +751,65 @@ export const createSalesInvoice = async (req, res) => {
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
       const itemId = `invitem-${invoiceId}-${i}`;
+      const qtyNum = Math.max(1, Number(it.quantity || 1));
+      const costNum = Number(it.cost_price ?? it.costPrice ?? 0);
+      const sellNum = Number(it.selling_price ?? it.sellingPrice ?? 0);
+      const totalCostNum = Number(it.total_cost ?? it.totalCost ?? (qtyNum * costNum));
+      const cleanBarcode = it.barcode ? String(it.barcode).trim() : null;
+      const cleanExp = cleanDateOrNull(it.expiration_date ?? it.expirationDate);
+      const cleanName = (it.name || 'Item').trim();
+
       await client.query(
         `INSERT INTO canteen_sales_invoice_items (
            id, invoice_id, name, category, brand, company, size, unit,
            quantity, cost_price, selling_price, total_cost, barcode, expiration_date
          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
         [
-          itemId, invoiceId, it.name || 'Item', it.category || null, it.brand || null,
+          itemId, invoiceId, cleanName, it.category || null, it.brand || null,
           it.company || null, it.size || null, it.unit || 'Piece',
-          Number(it.quantity || 1).toFixed(2), Number(it.cost_price || 0).toFixed(2),
-          Number(it.selling_price || 0).toFixed(2), Number(it.total_cost || 0).toFixed(2),
-          it.barcode || null, it.expiration_date || null
+          qtyNum.toFixed(2), costNum.toFixed(2),
+          sellNum.toFixed(2), totalCostNum.toFixed(2),
+          cleanBarcode || null, cleanExp
         ]
       );
+
+      // Sync inbound stock quantity directly into canteen_inventory
+      const existingInv = await client.query(
+        `SELECT id, current_stock FROM canteen_inventory
+         WHERE ($1::varchar IS NOT NULL AND $1 <> '' AND barcode = $1)
+            OR LOWER(TRIM(name)) = LOWER($2)
+         LIMIT 1`,
+        [cleanBarcode || '', cleanName]
+      );
+
+      if (existingInv.rows.length > 0) {
+        const targetId = existingInv.rows[0].id;
+        await client.query(
+          `UPDATE canteen_inventory
+           SET current_stock = current_stock + $1,
+               cost_price = CASE WHEN $2 > 0 THEN $2 ELSE cost_price END,
+               selling_price = CASE WHEN $3 > 0 THEN $3 ELSE selling_price END,
+               expiration_date = COALESCE($4, expiration_date),
+               updated_at = NOW()
+           WHERE id = $5`,
+          [Math.ceil(qtyNum), costNum.toFixed(2), sellNum.toFixed(2), cleanExp, targetId]
+        );
+      } else {
+        const newInvId = `PRD-SI-${Date.now()}-${i}`;
+        await client.query(
+          `INSERT INTO canteen_inventory (
+             id, barcode, name, category, brand, company, size, unit,
+             cost_price, selling_price, current_stock, minimum_stock,
+             expiration_date, is_active, created_at, updated_at
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 10, $12, TRUE, NOW(), NOW())`,
+          [
+            newInvId, cleanBarcode || null, cleanName, it.category || 'General',
+            it.brand || null, it.company || supplier || null, it.size || 'Standard',
+            it.unit || 'Piece', costNum.toFixed(2), sellNum.toFixed(2),
+            Math.ceil(qtyNum), cleanExp
+          ]
+        );
+      }
     }
 
     await client.query('COMMIT');
@@ -720,6 +818,91 @@ export const createSalesInvoice = async (req, res) => {
     await client.query('ROLLBACK');
     console.error('[CANTEEN CREATE_INVOICE ERROR]', error);
     res.status(500).json({ success: false, error: 'Failed to record invoice: ' + error.message });
+  } finally {
+    client.release();
+  }
+};
+
+export const deleteSalesInvoice = async (req, res) => {
+  const client = await getClient();
+  try {
+    await client.query('BEGIN');
+    const { id } = req.params;
+    const revertStock = req.query.revert_stock === 'true' || Boolean(req.body?.revertStock);
+
+    const invCheck = await client.query(
+      'SELECT id, invoice_number FROM canteen_sales_invoices WHERE id = $1 OR invoice_number = $1 LIMIT 1',
+      [id]
+    );
+    if (invCheck.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ success: false, error: 'Sales invoice not found' });
+    }
+    const targetId = invCheck.rows[0].id;
+
+    if (revertStock) {
+      const itemsRes = await client.query(
+        'SELECT name, barcode, quantity FROM canteen_sales_invoice_items WHERE invoice_id = $1',
+        [targetId]
+      );
+      for (const it of itemsRes.rows) {
+        const qty = Math.ceil(Number(it.quantity || 0));
+        if (qty > 0) {
+          await client.query(
+            `UPDATE canteen_inventory
+             SET current_stock = GREATEST(0, current_stock - $1), updated_at = NOW()
+             WHERE ($2::varchar IS NOT NULL AND $2 <> '' AND barcode = $2)
+                OR LOWER(TRIM(name)) = LOWER(TRIM($3))`,
+            [qty, it.barcode || '', it.name || '']
+          );
+        }
+      }
+    }
+
+    await client.query('DELETE FROM canteen_sales_invoice_items WHERE invoice_id = $1', [targetId]);
+    await client.query('DELETE FROM canteen_sales_invoices WHERE id = $1', [targetId]);
+
+    await client.query('COMMIT');
+    res.json({ success: true, deletedId: targetId, revertedStock: revertStock });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    console.error('[CANTEEN DELETE_INVOICE ERROR]', error);
+    res.status(500).json({ success: false, error: 'Failed to delete sales invoice: ' + error.message });
+  } finally {
+    client.release();
+  }
+};
+
+export const resetSalesInvoices = async (req, res) => {
+  const client = await getClient();
+  try {
+    await client.query('BEGIN');
+    const resetStockToZero = Boolean(req.body?.resetStockToZero);
+
+    const itemsDel = await client.query('DELETE FROM canteen_sales_invoice_items');
+    const invDel = await client.query('DELETE FROM canteen_sales_invoices');
+
+    let zeroedStockCount = 0;
+    if (resetStockToZero) {
+      const stockRes = await client.query('UPDATE canteen_inventory SET current_stock = 0, updated_at = NOW()');
+      zeroedStockCount = stockRes.rowCount || 0;
+    }
+
+    await client.query('COMMIT');
+    res.json({
+      success: true,
+      deletedInvoices: invDel.rowCount || 0,
+      deletedInvoiceItems: itemsDel.rowCount || 0,
+      resetStockToZero,
+      zeroedStockCount,
+      message: resetStockToZero
+        ? 'All sales invoices cleared and all inventory stocks reset to 0.'
+        : 'All sales invoices cleared.'
+    });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    console.error('[CANTEEN RESET_INVOICES ERROR]', error);
+    res.status(500).json({ success: false, error: 'Failed to reset sales invoices: ' + error.message });
   } finally {
     client.release();
   }

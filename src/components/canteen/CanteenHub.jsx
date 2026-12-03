@@ -96,6 +96,7 @@ export default function CanteenHub() {
     clearAllCanteenInventory,
     canteenSalesInvoices,
     deleteCanteenSalesInvoice,
+    resetAllSalesInvoices,
     personalPurchaseOrders, 
     fulfillPurchaseOrder, 
     canteenReceipts, 
@@ -212,12 +213,17 @@ export default function CanteenHub() {
   const [bulkResetConfirmationText, setBulkResetConfirmationText] = useState('');
   const [isBulkResetting, setIsBulkResetting] = useState(false);
 
+  // Reset Sales Invoices Modal State
+  const [showResetInvoicesModal, setShowResetInvoicesModal] = useState(false);
+  const [isResettingInvoices, setIsResettingInvoices] = useState(false);
+
   // Progressive Escape dismissal (Priority 40 - MODAL)
   useEscapeKey('canteen-edit-supply-modal', ESCAPE_PRIORITY.MODAL, Boolean(editingSupplyItem), () => setEditingSupplyItem(null));
   useEscapeKey('canteen-category-modal', ESCAPE_PRIORITY.MODAL, showCategoryModal, () => setShowCategoryModal(false));
   useEscapeKey('canteen-void-receipt-hub', ESCAPE_PRIORITY.MODAL, Boolean(selectedVoidReceipt), () => setSelectedVoidReceipt(null));
   useEscapeKey('canteen-quick-reset-stock-modal', ESCAPE_PRIORITY.MODAL, Boolean(quickResetItem), () => setQuickResetItem(null));
   useEscapeKey('canteen-bulk-reset-stock-modal', ESCAPE_PRIORITY.MODAL, showBulkResetModal, () => setShowBulkResetModal(false));
+  useEscapeKey('canteen-reset-invoices-modal', ESCAPE_PRIORITY.MODAL, showResetInvoicesModal, () => setShowResetInvoicesModal(false));
 
   // Helper to detect if a product has no valid barcode assigned
   const isMissingBarcode = (p) => {
@@ -935,14 +941,26 @@ export default function CanteenHub() {
                 />
               </div>
 
-              <button
-                type="button"
-                onClick={() => setShowSalesInvoiceModal(true)}
-                className="h-9 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black flex items-center gap-2 transition cursor-pointer shadow-sm"
-              >
-                <Plus className="h-4 w-4" />
-                <span>Encode New Sales Invoice</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowResetInvoicesModal(true)}
+                  className="h-9 px-3.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+                  title="Reset / clear all Sales Invoices (para walang laman)"
+                >
+                  <RotateCcw className="h-3.5 w-3.5 text-rose-600" />
+                  <span>Reset Sales Invoices</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowSalesInvoiceModal(true)}
+                  className="h-9 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black flex items-center gap-2 transition cursor-pointer shadow-sm"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>Encode New Sales Invoice</span>
+                </button>
+              </div>
             </div>
 
             {/* Invoices Table */}
@@ -2546,6 +2564,54 @@ export default function CanteenHub() {
                   </button>
                 </div>
               </div>
+
+              {/* Option 3: Reset All Sales Invoices */}
+              <div className="p-4 rounded-xl border border-amber-200 bg-amber-50/60 space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="text-xs font-extrabold text-amber-900 flex items-center gap-1.5">
+                    <Trash2 className="h-4 w-4 text-amber-700" />
+                    <span>Reset All Sales Invoices ({(canteenSalesInvoices || []).length})</span>
+                  </div>
+                  <span className="px-1.5 py-0.5 rounded text-[9px] font-black uppercase bg-amber-100 text-amber-800 border border-amber-300">
+                    Clear Invoices
+                  </span>
+                </div>
+                <p className="text-[11px] text-amber-800 leading-relaxed">
+                  Clears all recorded Supplier Sales Invoices so the Sales Invoices list becomes completely empty (0 records) in both UI and PostgreSQL database.
+                </p>
+                <div className="pt-2 flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={isBulkResetting}
+                    onClick={async () => {
+                      if (window.confirm('Clear ALL Sales Invoices only? (Current stock quantities will remain unchanged.)')) {
+                        setIsBulkResetting(true);
+                        await resetAllSalesInvoices({ resetStockToZero: false });
+                        setIsBulkResetting(false);
+                        setShowBulkResetModal(false);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold transition cursor-pointer shadow-sm disabled:opacity-50"
+                  >
+                    {isBulkResetting ? 'Clearing...' : 'Clear Invoices Only'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBulkResetting}
+                    onClick={async () => {
+                      if (window.confirm('Clear ALL Sales Invoices AND reset ALL inventory stocks to 0?')) {
+                        setIsBulkResetting(true);
+                        await resetAllSalesInvoices({ resetStockToZero: true });
+                        setIsBulkResetting(false);
+                        setShowBulkResetModal(false);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-rose-700 hover:bg-rose-600 text-white text-xs font-bold transition cursor-pointer shadow-sm disabled:opacity-50"
+                  >
+                    {isBulkResetting ? 'Resetting...' : 'Clear Invoices + Stocks to 0'}
+                  </button>
+                </div>
+              </div>
             </div>
 
             <div className="mt-5 pt-3 border-t border-slate-100 flex justify-end">
@@ -2555,6 +2621,98 @@ export default function CanteenHub() {
                 className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 transition cursor-pointer"
               >
                 Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Dedicated Reset Sales Invoices Modal */}
+      {showResetInvoicesModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 border border-slate-200">
+            <div className="flex items-center justify-between pb-4 border-b border-slate-100">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2.5 rounded-xl bg-rose-50 text-rose-700 border border-rose-200">
+                  <RotateCcw className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-900">Reset Sales Invoices</h3>
+                  <p className="text-[11px] text-slate-500">
+                    Current records: {(canteenSalesInvoices || []).length} invoice(s)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowResetInvoicesModal(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3">
+              <div className="p-3.5 rounded-xl border border-amber-200 bg-amber-50/60 space-y-2">
+                <div className="text-xs font-extrabold text-amber-900">
+                  1. Reset Sales Invoices Only (Empty List)
+                </div>
+                <p className="text-[11px] text-amber-800 leading-relaxed">
+                  Deletes all Sales Invoice records from the system &amp; database so the list becomes empty (0 invoices). Existing inventory stock quantities are kept.
+                </p>
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    disabled={isResettingInvoices}
+                    onClick={async () => {
+                      if (window.confirm('Are you sure you want to CLEAR ALL Sales Invoices? This cannot be undone.')) {
+                        setIsResettingInvoices(true);
+                        await resetAllSalesInvoices({ resetStockToZero: false });
+                        setIsResettingInvoices(false);
+                        setShowResetInvoicesModal(false);
+                      }
+                    }}
+                    className="px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold transition cursor-pointer shadow-sm disabled:opacity-50"
+                  >
+                    {isResettingInvoices ? 'Resetting...' : 'Reset Sales Invoices Only'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-xl border border-rose-200 bg-rose-50/60 space-y-2">
+                <div className="text-xs font-extrabold text-rose-900">
+                  2. Full Clean Reset (Invoices Empty + All Stocks to 0)
+                </div>
+                <p className="text-[11px] text-rose-800 leading-relaxed">
+                  Deletes all Sales Invoices AND resets all product stock quantities to 0 for a completely fresh inventory start.
+                </p>
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    disabled={isResettingInvoices}
+                    onClick={async () => {
+                      if (window.confirm('FULL RESET: Clear ALL Sales Invoices AND set ALL inventory stocks to 0?')) {
+                        setIsResettingInvoices(true);
+                        await resetAllSalesInvoices({ resetStockToZero: true });
+                        setIsResettingInvoices(false);
+                        setShowResetInvoicesModal(false);
+                      }
+                    }}
+                    className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition cursor-pointer shadow-sm disabled:opacity-50"
+                  >
+                    {isResettingInvoices ? 'Resetting...' : 'Reset Invoices & Stocks to 0'}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-5 pt-3 border-t border-slate-100 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowResetInvoicesModal(false)}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 transition cursor-pointer"
+              >
+                Cancel
               </button>
             </div>
           </div>

@@ -178,6 +178,11 @@ export const api = {
 
   // Canteen Inventory & Transactions
   getInventory: () => apiRequest('/api/canteen/inventory'),
+  createInventoryItem: (data) =>
+    apiRequest('/api/canteen/inventory', {
+      method: 'POST',
+      body: JSON.stringify(data)
+    }),
   updateInventoryItem: (id, data) =>
     apiRequest(`/api/canteen/inventory/${id}`, {
       method: 'PUT',
@@ -204,6 +209,15 @@ export const api = {
     apiRequest('/api/canteen/invoices', {
       method: 'POST',
       body: JSON.stringify(invoiceData)
+    }),
+  deleteSalesInvoice: (id, revertStock = false) =>
+    apiRequest(`/api/canteen/invoices/${encodeURIComponent(id)}?revert_stock=${revertStock ? 'true' : 'false'}`, {
+      method: 'DELETE'
+    }),
+  resetSalesInvoices: (options = {}) =>
+    apiRequest('/api/canteen/invoices/reset', {
+      method: 'POST',
+      body: JSON.stringify({ resetStockToZero: Boolean(options.resetStockToZero) })
     }),
   getActiveDrawer: () => apiRequest('/api/canteen/drawer/active'),
   getDrawerTransactions: () => apiRequest('/api/canteen/drawer/transactions'),
