@@ -178,14 +178,25 @@ export default function SalesInvoiceModal({ isOpen, onClose }) {
     }
   };
 
-  // Grand Totals Calculation
-  const totalInvoiceAmount = items.reduce((sum, item) => {
+  // Helper: identify trailing blank helper row auto-added by handleItemFieldChange
+  const isRowBlank = (it) =>
+    !(it.name || '').trim() &&
+    !(it.barcode || '').trim() &&
+    (it.costPrice === '' || it.costPrice === undefined || it.costPrice === null) &&
+    (it.sellingPrice === '' || it.sellingPrice === undefined || it.sellingPrice === null);
+
+  // Active (non-blank) items used for accurate KPI totals and submission
+  const activeItems = items.filter((it, idx) => !(idx === items.length - 1 && items.length > 1 && isRowBlank(it)));
+
+  // Grand Totals Calculation (excludes auto-added trailing blank row)
+  const totalInvoiceAmount = activeItems.reduce((sum, item) => {
     const qty = parseFloat(item.quantity) || 0;
     const cost = parseFloat(item.costPrice) || 0;
     return sum + (qty * cost);
   }, 0);
 
-  const totalInboundUnits = items.reduce((sum, item) => {
+  const totalInboundUnits = activeItems.reduce((sum, item) => {
+    if (!(item.name || '').trim()) return sum;
     return sum + (parseInt(item.quantity, 10) || 0);
   }, 0);
 
@@ -205,8 +216,15 @@ export default function SalesInvoiceModal({ isOpen, onClose }) {
       return;
     }
 
-    // Validate items
-    const invalidItem = items.find(it => !it.name.trim() || !(parseFloat(it.quantity) > 0));
+    // Ignore trailing auto-appended empty rows so users can submit directly
+    const validItems = items.filter(it => !isRowBlank(it));
+    if (validItems.length === 0) {
+      alert('Please enter at least one product item before posting the Sales Invoice.');
+      return;
+    }
+
+    // Validate only filled items
+    const invalidItem = validItems.find(it => !(it.name || '').trim() || !(parseFloat(it.quantity) > 0));
     if (invalidItem) {
       alert('Each item in the invoice must have a Product Name and an Inbound Quantity greater than 0.');
       return;
@@ -220,19 +238,19 @@ export default function SalesInvoiceModal({ isOpen, onClose }) {
       paymentMethod,
       paymentStatus,
       notes: notes.trim(),
-      encodedBy: currentUser ? `${currentUser.name} (${currentUser.role})` : 'Glen Nobleza (Canteen Staff)',
-      items: items.map(it => ({
-        name: it.name.trim(),
+      encodedBy: currentUser ? `${currentUser.name} (${currentUser.role})` : 'Canteen Staff',
+      items: validItems.map(it => ({
+        name: (it.name || '').trim(),
         category: it.category || 'General',
-        brand: it.brand.trim(),
-        company: it.company.trim() || cleanSupplier,
-        size: it.size.trim() || 'Standard',
+        brand: (it.brand || '').trim(),
+        company: (it.company || '').trim() || cleanSupplier,
+        size: (it.size || '').trim() || 'Standard',
         unit: it.unit || 'Piece',
         quantity: Math.max(1, parseInt(it.quantity, 10) || 1),
         costPrice: Math.max(0, parseFloat(it.costPrice) || 0),
         sellingPrice: Math.max(0, parseFloat(it.sellingPrice) || 0),
-        expirationDate: it.expirationDate,
-        barcode: it.barcode.trim()
+        expirationDate: it.expirationDate || '',
+        barcode: (it.barcode || '').trim()
       }))
     };
 
@@ -449,7 +467,7 @@ export default function SalesInvoiceModal({ isOpen, onClose }) {
               <div className="flex items-center gap-2">
                 <Layers className="h-4 w-4 text-emerald-600" />
                 <h4 className="text-xs font-black uppercase tracking-wider text-slate-800">
-                  Step 2: Items &amp; Item Details ({items.length} {items.length === 1 ? 'Product' : 'Products'})
+                  Step 2: Items &amp; Item Details ({activeItems.length} {activeItems.length === 1 ? 'Product' : 'Products'})
                 </h4>
               </div>
 
@@ -459,6 +477,7 @@ export default function SalesInvoiceModal({ isOpen, onClose }) {
             {/* Item Line Cards */}
             <div className="space-y-4">
               {items.map((item, index) => {
+                const isTrailingBlank = index === items.length - 1 && items.length > 1 && isRowBlank(item);
                 const qtyNum = parseFloat(item.quantity) || 0;
                 const costNum = parseFloat(item.costPrice) || 0;
                 const sellNum = parseFloat(item.sellingPrice) || 0;
@@ -527,7 +546,7 @@ export default function SalesInvoiceModal({ isOpen, onClose }) {
                           <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
                           <input
                             type="text"
-                            required
+                            required={!isTrailingBlank}
                             value={item.name}
                             onChange={(e) => handleItemSearchChange(index, e.target.value)}
                             onFocus={() => {
@@ -644,7 +663,7 @@ export default function SalesInvoiceModal({ isOpen, onClose }) {
                         <input
                           type="number"
                           min="1"
-                          required
+                          required={!isTrailingBlank}
                           value={item.quantity}
                           onChange={(e) => handleItemFieldChange(index, 'quantity', e.target.value)}
                           className="w-full h-9 px-3 rounded-xl border border-slate-300 text-xs font-mono font-bold text-slate-900 bg-indigo-50/40 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 text-center"
@@ -666,7 +685,7 @@ export default function SalesInvoiceModal({ isOpen, onClose }) {
                             type="number"
                             step="0.01"
                             min="0"
-                            required
+                            required={!isTrailingBlank}
                             value={item.costPrice}
                             onChange={(e) => handleItemFieldChange(index, 'costPrice', e.target.value)}
                             placeholder="0.00"
@@ -815,7 +834,7 @@ export default function SalesInvoiceModal({ isOpen, onClose }) {
             <div className="flex items-center gap-6 bg-slate-950/60 px-5 py-3 rounded-xl border border-slate-800/80">
               <div className="text-center">
                 <span className="text-[10px] uppercase font-bold text-slate-400 block">Total Items</span>
-                <span className="text-base font-mono font-black text-white">{items.length}</span>
+                <span className="text-base font-mono font-black text-white">{activeItems.length}</span>
               </div>
               <div className="w-px h-8 bg-slate-800" />
               <div className="text-center">

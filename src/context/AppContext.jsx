@@ -2529,6 +2529,43 @@ export function AppProvider({ children }) {
   // Server-Authoritative Hydration & Authentication Methods
   // ==============================================================================
 
+  // Helper to normalize PostgreSQL sales invoice & line items to camelCase
+  const normalizeSalesInvoice = (inv) => {
+    const rawItems = Array.isArray(inv.items) ? inv.items : [];
+    const mappedItems = rawItems.map(it => {
+      const qty = Number(it.quantity || 0);
+      const cost = Number(it.costPrice ?? it.cost_price ?? 0);
+      const sell = Number(it.sellingPrice ?? it.selling_price ?? 0);
+      const tot = Number(it.totalCost ?? it.total_cost ?? (qty * cost));
+      return {
+        ...it,
+        quantity: qty,
+        costPrice: cost,
+        sellingPrice: sell,
+        totalCost: tot,
+        brand: it.brand || '',
+        company: it.company || '',
+        size: it.size || 'Standard',
+        unit: it.unit || 'Piece',
+        expirationDate: it.expirationDate || (it.expiration_date ? String(it.expiration_date).split('T')[0] : '')
+      };
+    });
+    return {
+      ...inv,
+      invoiceNumber: inv.invoiceNumber || inv.invoice_number,
+      purchaseDate: String(inv.purchaseDate || inv.purchase_date || '').split('T')[0],
+      receivedDate: String(inv.receivedDate || inv.received_date || '').split('T')[0],
+      paymentMethod: inv.paymentMethod || inv.payment_method || 'Company Fund',
+      paymentStatus: inv.paymentStatus || inv.payment_status || 'Paid',
+      totalAmount: Number(inv.totalAmount ?? inv.total_amount ?? 0),
+      itemsCount: Number(inv.itemsCount ?? inv.items_count ?? mappedItems.length),
+      totalUnits: Number(inv.totalUnits ?? inv.total_units ?? mappedItems.reduce((s, i) => s + i.quantity, 0)),
+      encodedBy: inv.encodedBy || inv.encoded_by || 'Canteen Staff',
+      createdAt: inv.createdAt || inv.created_at,
+      items: mappedItems
+    };
+  };
+
   const hydrateFromBackend = async (authToken = null) => {
     const token = authToken || getStoredToken();
     if (!token) return;
@@ -2544,7 +2581,9 @@ export function AppProvider({ children }) {
         receiptsRes,
         deductionsRes,
         balancesRes,
-        invoicesRes
+        invoicesRes,
+        activeDrawerRes,
+        drawerTxRes
       ] = await Promise.all([
         api.getStaff(),
         api.getDepartments(),
@@ -2553,7 +2592,9 @@ export function AppProvider({ children }) {
         api.getReceipts({ limit: 'all' }),
         api.getDeductions(),
         api.getBalances(),
-        api.getSalesInvoices()
+        api.getSalesInvoices(),
+        api.getActiveDrawer().catch(() => null),
+        api.getDrawerTransactions().catch(() => null)
       ]);
 
       const counts = {};
@@ -2739,18 +2780,38 @@ export function AppProvider({ children }) {
       }
 
       if (invoicesRes && Array.isArray(invoicesRes.data)) {
-        const mappedInvoices = invoicesRes.data.map(inv => ({
-          ...inv,
-          invoiceNumber: inv.invoice_number,
-          purchaseDate: inv.purchase_date,
-          receivedDate: inv.received_date,
-          totalAmount: Number(inv.total_amount || 0),
-          itemsCount: Number(inv.items_count || 0),
-          totalUnits: Number(inv.total_units || 0),
-          encodedBy: inv.encoded_by
-        }));
+        const mappedInvoices = invoicesRes.data.map(normalizeSalesInvoice);
         setCanteenSalesInvoices(mappedInvoices);
         counts.canteen_sales_invoices = mappedInvoices.length;
+      }
+
+      if (activeDrawerRes || (drawerTxRes && Array.isArray(drawerTxRes.data))) {
+        const session = activeDrawerRes?.data || null;
+        const mappedDrawerTxs = Array.isArray(drawerTxRes?.data)
+          ? drawerTxRes.data.map(tx => ({
+              ...tx,
+              id: tx.id,
+              type: tx.transaction_type || tx.type || 'CASH_SALE',
+              amount: Number(tx.amount || 0),
+              description: tx.description || '',
+              receiptNo: tx.reference_id || tx.receiptNo || null,
+              timestamp: tx.created_at || tx.timestamp,
+              operator: session?.cashier_name || 'Canteen Cashier'
+            }))
+          : [];
+        const computedBalance = session
+          ? Number(session.current_balance ?? session.opening_cash ?? 0)
+          : mappedDrawerTxs.reduce((sum, tx) => {
+              const isOut = tx.type === 'CASH_OUT' || tx.type === 'VOID_REFUND' || tx.type === 'REMITTANCE';
+              return sum + (isOut ? -Math.abs(tx.amount) : tx.amount);
+            }, 0);
+        setCanteenDrawer(prev => ({
+          ...(prev || {}),
+          ...(session || {}),
+          balance: computedBalance,
+          transactions: mappedDrawerTxs
+        }));
+        counts.canteen_drawer_transactions = mappedDrawerTxs.length;
       }
 
       const syncTimestamp = new Date().toISOString();
@@ -2921,17 +2982,7 @@ export function AppProvider({ children }) {
     api.getSalesInvoices()
       .then(res => {
         if (res && Array.isArray(res.data)) {
-          const mappedInvoices = res.data.map(inv => ({
-            ...inv,
-            invoiceNumber: inv.invoice_number,
-            purchaseDate: inv.purchase_date,
-            receivedDate: inv.received_date,
-            totalAmount: Number(inv.total_amount || 0),
-            itemsCount: Number(inv.items_count || 0),
-            totalUnits: Number(inv.total_units || 0),
-            encodedBy: inv.encoded_by
-          }));
-          setCanteenSalesInvoices(mappedInvoices);
+          setCanteenSalesInvoices(res.data.map(normalizeSalesInvoice));
         }
       })
       .catch(err => {
@@ -4475,7 +4526,7 @@ export function AppProvider({ children }) {
   // Canteen Sales Invoice: Official Supplier Purchase & Delivery Inbound Processing
   // Path: sales invoice -> items -> details of item -> inventory
   const recordCanteenSalesInvoice = (invoiceData) => {
-    if (currentUser && !isCanteen && !isITAdmin && !isSuperAdmin) {
+    if (currentUser && !isCanteen && !isHR && !isITAdmin && !isSuperAdmin) {
       showToast('Access Denied: Only Canteen Management or Administrators can post Sales Invoices.', 'error');
       return { success: false, message: 'Access Denied' };
     }
@@ -4608,6 +4659,7 @@ export function AppProvider({ children }) {
     // Sync to PostgreSQL backend (also updates canteen_inventory stock server-side)
     if (syncState.status !== 'OFFLINE_READONLY' && api.createSalesInvoice) {
       const apiInvoicePayload = {
+        id: newInvoice.id,
         invoice_number: newInvoice.invoiceNumber,
         supplier: newInvoice.supplier,
         purchase_date: newInvoice.purchaseDate || null,
@@ -4644,7 +4696,7 @@ export function AppProvider({ children }) {
   };
 
   const deleteCanteenSalesInvoice = (id, revertStock = false) => {
-    if (currentUser && !isCanteen && !isITAdmin && !isSuperAdmin) {
+    if (currentUser && !isCanteen && !isHR && !isITAdmin && !isSuperAdmin) {
       showToast('Access Denied: Only Canteen Management or Super Admin can delete sales invoices.', 'error');
       return { success: false };
     }

@@ -671,11 +671,16 @@ export const getSalesInvoices = async (req, res) => {
                    'id', ii.id,
                    'name', ii.name,
                    'category', ii.category,
+                   'brand', ii.brand,
+                   'company', ii.company,
+                   'size', ii.size,
+                   'unit', ii.unit,
                    'quantity', ii.quantity,
                    'cost_price', ii.cost_price,
                    'selling_price', ii.selling_price,
                    'total_cost', ii.total_cost,
-                   'barcode', ii.barcode
+                   'barcode', ii.barcode,
+                   'expiration_date', ii.expiration_date
                  )
                ) FILTER (WHERE ii.id IS NOT NULL), '[]'
              ) AS items
@@ -708,6 +713,7 @@ export const createSalesInvoice = async (req, res) => {
     await client.query('BEGIN');
 
     const {
+      id: requestedId,
       invoice_number,
       supplier,
       purchase_date,
@@ -720,7 +726,7 @@ export const createSalesInvoice = async (req, res) => {
       items = []
     } = req.body;
 
-    const invoiceId = `INV-${Date.now()}`;
+    const invoiceId = requestedId || `INV-${Date.now()}`;
     const invNum = invoice_number || `SI-${Date.now().toString().slice(-8)}`;
     const parsedTotal = Number(total_amount).toFixed(2);
 
@@ -786,9 +792,9 @@ export const createSalesInvoice = async (req, res) => {
         const targetId = existingInv.rows[0].id;
         await client.query(
           `UPDATE canteen_inventory
-           SET current_stock = current_stock + $1,
-               cost_price = CASE WHEN $2 > 0 THEN $2 ELSE cost_price END,
-               selling_price = CASE WHEN $3 > 0 THEN $3 ELSE selling_price END,
+           SET current_stock = current_stock + $1::integer,
+               cost_price = CASE WHEN $2::numeric > 0 THEN $2::numeric ELSE cost_price END,
+               selling_price = CASE WHEN $3::numeric > 0 THEN $3::numeric ELSE selling_price END,
                expiration_date = COALESCE($4, expiration_date),
                updated_at = NOW()
            WHERE id = $5`,

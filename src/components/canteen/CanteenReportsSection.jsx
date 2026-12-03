@@ -208,28 +208,30 @@ export default function CanteenReportsSection({ onShowReceipt, onShowGatePass })
 
     // 5. Canteen Cash Drawer & IT Admin Register Entries
     (canteenDrawer?.transactions || []).forEach(tx => {
-      const isVoidRefund = tx.type === 'VOID_REFUND';
+      const txType = tx.type || tx.transaction_type || 'TRANSACTION';
+      const txDate = tx.timestamp || tx.created_at;
+      const isVoidRefund = txType === 'VOID_REFUND';
       const isIT = (tx.operator || tx.performedBy || '').toLowerCase().includes('it') ||
                    (tx.operator || tx.performedBy || '').toLowerCase().includes('patagnan') ||
                    (tx.operator || tx.performedBy || '').toLowerCase().includes('admin');
 
       list.push({
         id: tx.id,
-        timestamp: tx.timestamp || new Date().toISOString(),
-        effectiveDate: tx.timestamp || new Date().toISOString(),
+        timestamp: txDate,
+        effectiveDate: txDate,
         isLateEncoded: false,
         claimedDate: null,
-        actualEncodedAt: tx.timestamp,
+        actualEncodedAt: txDate,
         lateReason: null,
-        type: `Cash Drawer: ${tx.type?.replace(/_/g, ' ') || 'TRANSACTION'}`,
+        type: `Cash Drawer: ${txType.replace(/_/g, ' ')}`,
         category: 'DRAWER',
-        reference: tx.receiptNo || tx.id?.slice(-10) || 'DRAWER-TX',
+        reference: tx.receiptNo || tx.reference_id || tx.id?.slice(-10) || 'DRAWER-TX',
         customerName: tx.operator || tx.performedBy || 'Cash Drawer System',
         staffId: null,
         paymentMethod: 'Cash Fund',
-        orderType: tx.type || 'Drawer',
+        orderType: txType || 'Drawer',
         amount: Number(tx.amount) || 0,
-        itemsSummary: tx.description || tx.note || `Drawer Fund: ${tx.type?.replace(/_/g, ' ')}`,
+        itemsSummary: tx.description || tx.note || `Drawer Fund: ${txType.replace(/_/g, ' ')}`,
         itemsCount: 1,
         cashier: tx.operator || tx.performedBy || 'Cashier / IT Admin',
         status: isVoidRefund ? 'REFUND' : 'POSTED',

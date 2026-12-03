@@ -121,7 +121,7 @@ export default function SalesInvoiceDetailModal({ invoice, onClose }) {
                 {invoice.invoiceNumber}
               </div>
               <span className="text-[11px] text-slate-500 block mt-0.5">
-                Intake Date: <span className="font-semibold text-slate-800">{invoice.receivedDate || invoice.purchaseDate}</span>
+                Intake Date: <span className="font-semibold text-slate-800">{String(invoice.receivedDate || invoice.received_date || invoice.purchaseDate || invoice.purchase_date || '').split('T')[0]}</span>
               </span>
             </div>
           </div>
@@ -135,20 +135,20 @@ export default function SalesInvoiceDetailModal({ invoice, onClose }) {
 
             <div>
               <span className="text-[10px] font-bold uppercase text-slate-400 block">Payment Terms</span>
-              <span className="font-bold text-slate-800">{invoice.paymentMethod || 'Company Fund'}</span>
+              <span className="font-bold text-slate-800">{invoice.paymentMethod || invoice.payment_method || 'Company Fund'}</span>
               <span className="ml-1.5 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                {invoice.paymentStatus || 'Paid'}
+                {invoice.paymentStatus || invoice.payment_status || 'Paid'}
               </span>
             </div>
 
             <div>
               <span className="text-[10px] font-bold uppercase text-slate-400 block">Purchase Date</span>
-              <span className="font-semibold text-slate-800">{invoice.purchaseDate}</span>
+              <span className="font-semibold text-slate-800">{String(invoice.purchaseDate || invoice.purchase_date || '').split('T')[0]}</span>
             </div>
 
             <div>
               <span className="text-[10px] font-bold uppercase text-slate-400 block">Intake Encoded By</span>
-              <span className="font-semibold text-slate-800">{invoice.encodedBy || 'Glen Nobleza'}</span>
+              <span className="font-semibold text-slate-800">{invoice.encodedBy || invoice.encoded_by || 'Canteen Staff'}</span>
             </div>
 
             {invoice.notes && (
@@ -187,7 +187,11 @@ export default function SalesInvoiceDetailModal({ invoice, onClose }) {
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {items.map((it, idx) => {
-                    const lineSubtotal = (parseFloat(it.quantity) || 0) * (parseFloat(it.costPrice) || 0);
+                    const qtyVal = parseFloat(it.quantity) || 0;
+                    const costVal = parseFloat(it.costPrice ?? it.cost_price ?? 0) || 0;
+                    const sellVal = parseFloat(it.sellingPrice ?? it.selling_price ?? 0) || 0;
+                    const lineSubtotal = Number(it.totalCost ?? it.total_cost ?? (qtyVal * costVal)) || (qtyVal * costVal);
+                    const expStr = it.expirationDate || (it.expiration_date ? String(it.expiration_date).split('T')[0] : '');
                     return (
                       <tr key={it.id || idx} className="hover:bg-slate-50 transition">
                         <td className="px-3 py-3 text-center font-bold text-slate-400">
@@ -217,19 +221,19 @@ export default function SalesInvoiceDetailModal({ invoice, onClose }) {
                           <span className="block text-[10px] text-slate-400">({it.unit || 'Piece'})</span>
                         </td>
                         <td className="px-3 py-3 text-center font-mono font-black text-slate-900 bg-indigo-50/30">
-                          {it.quantity}
+                          {qtyVal}
                         </td>
                         <td className="px-3 py-3 text-right font-mono text-slate-700">
-                          ₱{Number(it.costPrice || 0).toFixed(2)}
+                          ₱{costVal.toFixed(2)}
                         </td>
                         <td className="px-3 py-3 text-right font-mono font-bold text-emerald-700">
-                          ₱{Number(it.sellingPrice || 0).toFixed(2)}
+                          ₱{sellVal.toFixed(2)}
                         </td>
                         <td className="px-3 py-3 text-right font-mono font-black text-slate-900">
                           ₱{lineSubtotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </td>
                         <td className="px-3 py-3 text-center font-mono text-[11px] text-slate-600">
-                          {it.expirationDate || '—'}
+                          {expStr || '—'}
                         </td>
                       </tr>
                     );
