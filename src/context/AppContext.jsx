@@ -2660,30 +2660,54 @@ export function AppProvider({ children }) {
       }
 
       if (receiptsRes && Array.isArray(receiptsRes.data)) {
-        const mappedReceipts = receiptsRes.data.map(r => ({
-          ...r,
-          receiptNo: r.receipt_no,
-          transactionType: r.transaction_type,
-          staffId: r.staff_id,
-          staffName: r.staff_name,
-          paymentMethod: r.payment_method,
-          total: Number(r.total_amount || 0),
-          totalAmount: Number(r.total_amount || 0),
-          subtotal: Number(r.subtotal || 0),
-          discount: Number(r.discount || 0),
-          amountTendered: Number(r.amount_tendered || 0),
-          changeDue: Number(r.change_due || 0),
-          cashierName: r.cashier_name,
-          timestamp: r.timestamp,
-          items: Array.isArray(r.items) ? r.items.map(it => ({
-            ...it,
-            itemId: it.item_id,
-            name: it.item_name,
-            quantity: Number(it.quantity || 1),
-            unitPrice: Number(it.unit_price || 0),
-            total: Number(it.total_price || 0)
-          })) : []
-        }));
+        const mappedReceipts = receiptsRes.data.map(r => {
+          const meta = (r.metadata && typeof r.metadata === 'object') ? r.metadata : {};
+          const orig = (meta.originalReceipt && typeof meta.originalReceipt === 'object') ? meta.originalReceipt : {};
+          const resolvedDate = orig.date || r.timestamp || r.created_at;
+          const resolvedTimestamp = r.timestamp || orig.date || r.created_at;
+          const resolvedActualEncoded = orig.actualEncodedAt || meta.actualEncodedAt || r.timestamp || r.created_at;
+          const resolvedClaimedDate = orig.claimedDate || meta.claimedDate || null;
+          const resolvedIsLate = Boolean(orig.isLateEncoded ?? meta.isLateEncoded ?? false);
+          const resolvedLateReason = orig.lateReason || meta.lateReason || null;
+          const resolvedCustomerName = orig.customerName || r.staff_name || meta.customerName || 'Walk-in Customer';
+          const resolvedOrderType = orig.orderType || meta.orderType || 'Dine In';
+          const resolvedGatePassNo = orig.gatePassNo || meta.gatePassNo || null;
+          const resolvedStatus = orig.status || meta.status || (r.transaction_type === 'VOIDED' ? 'VOIDED' : 'COMPLETED');
+
+          return {
+            ...r,
+            receiptNo: r.receipt_no,
+            transactionType: r.transaction_type,
+            staffId: r.staff_id || orig.staffId || null,
+            staffName: r.staff_name || orig.customerName || 'Walk-in Customer',
+            customerName: resolvedCustomerName,
+            paymentMethod: r.payment_method,
+            orderType: resolvedOrderType,
+            gatePassNo: resolvedGatePassNo,
+            status: resolvedStatus,
+            total: Number(r.total_amount || 0),
+            totalAmount: Number(r.total_amount || 0),
+            subtotal: Number(r.subtotal || 0),
+            discount: Number(r.discount || 0),
+            amountTendered: Number(r.amount_tendered || 0),
+            changeDue: Number(r.change_due || 0),
+            cashierName: r.cashier_name || orig.cashierName || 'Canteen Cashier',
+            date: resolvedDate,
+            timestamp: resolvedTimestamp,
+            actualEncodedAt: resolvedActualEncoded,
+            isLateEncoded: resolvedIsLate,
+            claimedDate: resolvedClaimedDate,
+            lateReason: resolvedLateReason,
+            items: Array.isArray(r.items) ? r.items.map(it => ({
+              ...it,
+              itemId: it.item_id,
+              name: it.item_name,
+              quantity: Number(it.quantity || 1),
+              unitPrice: Number(it.unit_price || 0),
+              total: Number(it.total_price || 0)
+            })) : []
+          };
+        });
         setCanteenReceipts(mappedReceipts);
         counts.canteen_receipts = mappedReceipts.length;
       }
@@ -5139,7 +5163,11 @@ export function AppProvider({ children }) {
         metadata: {
           orderType,
           isLateEncoded,
-          claimedDate
+          claimedDate,
+          lateReason,
+          actualEncodedAt,
+          gatePassNo: gatePassRecord ? gatePassRecord.gatePassNo : null,
+          customerName: staffObj ? `${staffObj.firstName} ${staffObj.lastName}` : (customerName || 'Walk-in Customer')
         }
       };
 

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'nkb-portal-cache-v13';
+const CACHE_NAME = 'nkb-portal-cache-v14';
 const STATIC_ASSETS = [
   '/',
   '/index.html',

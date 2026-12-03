@@ -72,39 +72,44 @@ export default function CanteenReportsSection({ onShowReceipt, onShowGatePass })
 
     // 1. POS Receipts
     canteenReceipts.forEach(r => {
+      const meta = (r.metadata && typeof r.metadata === 'object') ? r.metadata : {};
+      const orig = (meta.originalReceipt && typeof meta.originalReceipt === 'object') ? meta.originalReceipt : {};
       const isSalaryDed = r.paymentMethod === 'Salary Deduction';
-      const isLate = !!r.isLateEncoded;
+      const isLate = Boolean(r.isLateEncoded ?? orig.isLateEncoded ?? meta.isLateEncoded);
+      // Preserve actual transaction date from DB timestamp / originalReceipt (never default to today's date when historical timestamp exists)
+      const baseDate = r.date || r.timestamp || orig.date || r.actualEncodedAt || orig.actualEncodedAt || r.created_at;
       // Core requirement: When it is late encoded, use the date when it was claimed by customer, not actual encoding time
-      const claimed = r.claimedDate || r.claimedAt || (isLate ? r.date : null);
+      const claimed = r.claimedDate || r.claimedAt || orig.claimedDate || meta.claimedDate || (isLate ? baseDate : null);
       const effectiveDate = isLate && claimed 
         ? claimed 
-        : (r.date || r.actualEncodedAt || new Date().toISOString());
+        : baseDate;
+      const actualEntryAt = r.actualEncodedAt || orig.actualEncodedAt || meta.actualEncodedAt || r.timestamp || r.date || r.created_at;
 
       const isITAction = r.status === 'VOIDED' || Boolean(r.unvoidedBy) || (r.voidedBy && r.voidedBy.toLowerCase().includes('it')) || (r.cashierName && r.cashierName.toLowerCase().includes('it'));
 
       list.push({
         id: r.receiptNo,
-        timestamp: r.date || r.actualEncodedAt || new Date().toISOString(),
+        timestamp: baseDate,
         effectiveDate,
         isLateEncoded: isLate,
         claimedDate: claimed,
-        actualEncodedAt: r.actualEncodedAt || r.date,
-        lateReason: r.lateReason || null,
+        actualEncodedAt: actualEntryAt,
+        lateReason: r.lateReason || orig.lateReason || meta.lateReason || null,
         type: isSalaryDed ? 'Salary Deduction (Coop Auto)' : 'POS Cash Sale',
         category: 'SALE',
         reference: r.receiptNo,
-        customerName: r.customerName || 'Walk-in Customer',
-        staffId: r.staffId,
+        customerName: r.customerName || orig.customerName || r.staffName || r.staff_name || 'Walk-in Customer',
+        staffId: r.staffId || orig.staffId || r.staff_id,
         paymentMethod: r.paymentMethod,
-        orderType: r.orderType || 'Dine In',
+        orderType: r.orderType || orig.orderType || meta.orderType || 'Dine In',
         amount: r.total || 0,
         itemsSummary: r.items?.map(i => `${i.quantity}x ${i.name}`).join(', ') || 'N/A',
         itemsCount: r.items?.reduce((acc, i) => acc + (i.quantity || 1), 0) || 0,
-        cashier: r.cashierName || 'Canteen Cashier',
-        status: r.status || 'COMPLETED',
+        cashier: r.cashierName || orig.cashierName || r.cashier_name || 'Canteen Cashier',
+        status: r.status || orig.status || 'COMPLETED',
         isITAdminAction: isITAction,
         rawRecord: r,
-        gatePassNo: r.gatePassNo
+        gatePassNo: r.gatePassNo || orig.gatePassNo || meta.gatePassNo || null
       });
     });
 

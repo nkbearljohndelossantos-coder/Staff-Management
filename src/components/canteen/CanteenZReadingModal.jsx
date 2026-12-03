@@ -86,11 +86,14 @@ export default function CanteenZReadingModal({ onClose, defaultDate }) {
   // Filter receipts for the selected shift date
   const shiftReceipts = useMemo(() => {
     return canteenReceipts.filter(r => {
-      const isLate = !!r.isLateEncoded;
-      const claimed = r.claimedDate || (isLate ? r.date : null);
+      const orig = r.metadata?.originalReceipt || {};
+      const meta = r.metadata || {};
+      const isLate = Boolean(r.isLateEncoded ?? orig.isLateEncoded ?? meta.isLateEncoded);
+      const baseDate = r.date || r.timestamp || orig.date || r.actualEncodedAt || r.created_at || '';
+      const claimed = r.claimedDate || orig.claimedDate || meta.claimedDate || (isLate ? baseDate : null);
       const effectiveDateStr = isLate && claimed 
-        ? claimed.split('T')[0] 
-        : (r.date || r.actualEncodedAt || '').split('T')[0];
+        ? String(claimed).split('T')[0] 
+        : String(baseDate).split('T')[0];
       return effectiveDateStr === selectedDate;
     });
   }, [canteenReceipts, selectedDate]);

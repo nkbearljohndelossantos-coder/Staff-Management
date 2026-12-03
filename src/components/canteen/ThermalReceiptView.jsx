@@ -11,9 +11,12 @@ export default function ThermalReceiptView({ receipt, onClose }) {
   const [paperWidth, setPaperWidth] = useState('80mm'); // '80mm' | '58mm'
   const [copiedEscPos, setCopiedEscPos] = useState(false);
 
+  const orig = receipt.metadata?.originalReceipt || {};
+  const baseDate = receipt.date || receipt.timestamp || orig.date || receipt.actualEncodedAt || receipt.created_at;
   const effectiveDate = (receipt.isLateEncoded && receipt.claimedDate)
     ? receipt.claimedDate
-    : (receipt.date || new Date().toISOString());
+    : baseDate;
+  const displayTimeSource = receipt.actualEncodedAt || orig.actualEncodedAt || receipt.timestamp || receipt.date || receipt.created_at;
 
   // Generate raw ESC/POS command text for serial/bluetooth POS receipt printers
   const generateEscPosText = () => {
@@ -24,7 +27,7 @@ export default function ThermalReceiptView({ receipt, onClose }) {
     text += '        Facility Cafeteria 2         \n';
     text += divider;
     text += `Receipt No: ${receipt.receiptNo}\n`;
-    text += `Date: ${new Date(effectiveDate).toLocaleDateString()} ${new Date(receipt.actualEncodedAt || receipt.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}\n`;
+    text += `Date: ${new Date(effectiveDate).toLocaleDateString()} ${new Date(displayTimeSource).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}\n`;
     text += `Customer: ${receipt.customerName || 'Staff Member'}\n`;
     if (receipt.staffId) text += `Staff ID: ${receipt.staffId}\n`;
     const orderTypeLabel = receipt.orderType === 'Grocery' || receipt.orderType === 'Takeout' ? 'Gate Pass' : (receipt.orderType || 'Dine In');
@@ -149,7 +152,7 @@ export default function ThermalReceiptView({ receipt, onClose }) {
               <div className="flex justify-between">
                 <span>Time:</span>
                 <span className="font-bold text-slate-900">
-                  {new Date(receipt.actualEncodedAt || receipt.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  {new Date(displayTimeSource).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                 </span>
               </div>
               <div className="flex justify-between">
