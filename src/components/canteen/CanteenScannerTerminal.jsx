@@ -113,6 +113,7 @@ export default function CanteenScannerTerminal({ onShowReceipt, onShowGatePass }
   const [showCustomerModal, setShowCustomerModal] = useState(false);
   const [selectedStaff, setSelectedStaff] = useState(null);
   const [customerSearchQuery, setCustomerSearchQuery] = useState('');
+  const [customerHighlightIdx, setCustomerHighlightIdx] = useState(0);
 
   // Late Encoding option (Claimed on earlier date)
   const [isLateEncoded, setIsLateEncoded] = useState(false);
@@ -308,6 +309,51 @@ export default function CanteenScannerTerminal({ onShowReceipt, onShowGatePass }
   const resolveStaff = (inputStr) => {
     return resolveStaffFromScan(staffList, inputStr);
   };
+
+  // Live searchable customer suggestions as the cashier types a name, ID, or department
+  const customerSearchResults = React.useMemo(() => {
+    const rawQ = (customerSearchQuery || '').trim();
+    if (!rawQ) return { matches: [], total: 0 };
+
+    const qLower = rawQ.toLowerCase();
+    const cleanQ = cleanScanInput(rawQ).toLowerCase();
+    const tokens = qLower.split(/\s+/).filter(Boolean);
+    const list = Array.isArray(staffList) ? staffList : [];
+
+    const scored = [];
+    for (const s of list) {
+      const first = (s.firstName || '').toLowerCase();
+      const last = (s.lastName || '').toLowerCase();
+      const fullName = `${first} ${last}`.trim();
+      const revName = `${last} ${first}`.trim();
+      const rawName = (s.rawName || '').toLowerCase();
+      const empId = (s.employeeId || '').toLowerCase();
+      const barcode = (s.barcodeValue || '').toLowerCase();
+      const dept = (s.departmentName || '').toLowerCase();
+      const username = (s.username || '').toLowerCase();
+
+      const haystack = `${fullName} ${revName} ${rawName} ${empId} ${barcode} ${dept} ${username}`;
+      const matchesAllTokens = tokens.every((t) => haystack.includes(t));
+      const matchesClean = cleanQ && (empId.includes(cleanQ) || barcode.includes(cleanQ));
+
+      if (!matchesAllTokens && !matchesClean) continue;
+
+      const isActive = s.isActive !== false && s.status !== 'inactive' && s.status !== 'resigned';
+      let score = isActive ? 100 : 0;
+      if (empId === cleanQ || barcode === cleanQ) score += 80;
+      else if (first.startsWith(qLower) || last.startsWith(qLower) || fullName.startsWith(qLower)) score += 50;
+      else if (fullName.includes(qLower) || rawName.includes(qLower)) score += 30;
+      else if (empId.includes(cleanQ)) score += 20;
+
+      scored.push({ staff: s, score, sortName: fullName || rawName || empId });
+    }
+
+    scored.sort((a, b) => b.score - a.score || a.sortName.localeCompare(b.sortName));
+    return {
+      matches: scored.slice(0, 10).map((item) => item.staff),
+      total: scored.length
+    };
+  }, [customerSearchQuery, staffList]);
 
   // Live product suggestions based on barcode, product name, brand, or category
   const productSuggestions = React.useMemo(() => {
@@ -1298,36 +1344,41 @@ export default function CanteenScannerTerminal({ onShowReceipt, onShowGatePass }
     setTimeout(() => customerInputRef.current?.focus(), 150);
   };
 
+  const handleSelectCustomerFromSearch = (staff) => {
+    if (!staff) return;
+    setSelectedStaff(staff);
+    setCustomerSearchQuery('');
+    setCustomerHighlightIdx(0);
+    playBeep('success');
+
+    setScanStatusNotice({
+      type: 'staff',
+      message: `Customer Verified: ${staff.firstName} ${staff.lastName} (${staff.employeeId})`,
+      timestamp: Date.now()
+    });
+  };
+
   const handleCustomerScanSubmit = (e) => {
     e.preventDefault();
-    const clean = cleanScanInput(customerSearchQuery);
-    if (!clean) return;
+    const raw = (customerSearchQuery || '').trim();
+    const clean = cleanScanInput(raw);
+    if (!raw && !clean) return;
 
-    const found = resolveStaff(clean);
+    // 1. Prefer exact barcode / ID match first, else highlighted or top live search match
+    const exactFound = resolveStaff(clean);
+    const liveMatches = customerSearchResults.matches || [];
+    const highlighted = liveMatches[customerHighlightIdx] || liveMatches[0] || null;
+    const found = exactFound || highlighted;
 
     if (found) {
-      setSelectedStaff(found);
-      setCustomerSearchQuery('');
-      playBeep('success');
-      setShowCustomerModal(false);
-
-      if (cart.length > 0) {
-        setActiveShortcutStep('ORDER_NATURE');
-        setScanStatusNotice({
-          type: 'staff',
-          message: `Customer Verified: ${found.firstName} ${found.lastName}. Use ← Left (Dine In) or → Right (Gate Pass)`,
-          timestamp: Date.now()
-        });
-      } else {
-        setScanStatusNotice({
-          type: 'staff',
-          message: `Customer Verified: ${found.firstName} ${found.lastName} (${found.employeeId})`,
-          timestamp: Date.now()
-        });
+      handleSelectCustomerFromSearch(found);
+      // If scanning an exact badge/ID when cart is empty, close modal right away to start scanning items
+      if (exactFound && cart.length === 0) {
+        setShowCustomerModal(false);
       }
     } else {
       playBeep('error');
-      alert(`Employee ID, Name, or Barcode "${clean}" not recognized in Masterlist.`);
+      alert(`Employee ID, Name, or Barcode "${raw}" not recognized in Masterlist.`);
     }
   };
 
@@ -3073,30 +3124,127 @@ export default function CanteenScannerTerminal({ onShowReceipt, onShowGatePass }
 
             <div className="p-6 space-y-4">
               
-              {/* Barcode input for Customer Employee Badge */}
-              <form onSubmit={handleCustomerScanSubmit} className="space-y-2">
+              {/* Barcode / Name Search input for Customer Employee */}
+              <form onSubmit={handleCustomerScanSubmit} className="space-y-2 relative">
                 <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
-                  Scan Customer Employee Badge or Type Code
+                  Scan Employee Badge, Type Name, or ID Code
                 </label>
                 <div className="flex gap-2">
                   <div className="relative flex-1">
-                    <ScanBarcode className="absolute left-3.5 top-3 h-5 w-5 text-slate-400" />
+                    <Search className="absolute left-3.5 top-3 h-5 w-5 text-slate-400" />
                     <input
                       ref={customerInputRef}
                       type="text"
+                      autoComplete="off"
                       value={customerSearchQuery}
-                      onChange={(e) => setCustomerSearchQuery(e.target.value)}
-                      placeholder="e.g. NKB052026-0001 or scan badge..."
-                      className="w-full h-11 pl-11 pr-4 rounded-xl border border-slate-300 focus:border-slate-900 text-sm font-mono text-slate-900 focus:outline-none"
+                      onChange={(e) => {
+                        setCustomerSearchQuery(e.target.value);
+                        setCustomerHighlightIdx(0);
+                      }}
+                      onKeyDown={(e) => {
+                        const list = customerSearchResults.matches || [];
+                        if (list.length === 0) return;
+                        if (e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          setCustomerHighlightIdx((prev) => (prev + 1) % list.length);
+                        } else if (e.key === 'ArrowUp') {
+                          e.preventDefault();
+                          setCustomerHighlightIdx((prev) => (prev - 1 + list.length) % list.length);
+                        }
+                      }}
+                      placeholder="Type employee name (e.g. Juan, Santos) or scan ID badge..."
+                      className="w-full h-11 pl-11 pr-9 rounded-xl border border-slate-300 focus:border-slate-900 text-sm text-slate-900 placeholder-slate-400 focus:outline-none"
                     />
+                    {customerSearchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCustomerSearchQuery('');
+                          setCustomerHighlightIdx(0);
+                          customerInputRef.current?.focus();
+                        }}
+                        className="absolute right-2.5 top-2.5 p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                        title="Clear search"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    )}
                   </div>
                   <button
                     type="submit"
-                    className="h-11 px-5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                    className="h-11 px-5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer shrink-0"
                   >
                     Verify
                   </button>
                 </div>
+
+                {/* Live Searchable Employee Results Dropdown */}
+                {customerSearchQuery.trim() !== '' && (
+                  <div className="mt-1.5 rounded-2xl border border-slate-200 bg-white shadow-xl overflow-hidden">
+                    {customerSearchResults.matches.length > 0 ? (
+                      <>
+                        <div className="max-h-56 overflow-y-auto divide-y divide-slate-100">
+                          {customerSearchResults.matches.map((staff, idx) => {
+                            const isHighlighted = idx === customerHighlightIdx;
+                            const displayName = `${staff.firstName || ''} ${staff.lastName || ''}`.trim() || staff.rawName || staff.employeeId;
+                            return (
+                              <button
+                                key={staff.id || staff.employeeId}
+                                type="button"
+                                onMouseEnter={() => setCustomerHighlightIdx(idx)}
+                                onClick={() => handleSelectCustomerFromSearch(staff)}
+                                className={`w-full px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition cursor-pointer ${
+                                  isHighlighted ? 'bg-slate-900 text-white' : 'hover:bg-slate-50 text-slate-900'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  {staff.avatar ? (
+                                    <img
+                                      src={staff.avatar}
+                                      alt={displayName}
+                                      className="w-8 h-8 rounded-lg object-cover border border-slate-300 shrink-0"
+                                    />
+                                  ) : (
+                                    <div className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-black shrink-0 ${
+                                      isHighlighted ? 'bg-slate-700 text-white' : 'bg-slate-200 text-slate-700'
+                                    }`}>
+                                      {(displayName[0] || '?').toUpperCase()}
+                                    </div>
+                                  )}
+                                  <div className="min-w-0">
+                                    <div className={`text-xs font-extrabold truncate ${isHighlighted ? 'text-white' : 'text-slate-900'}`}>
+                                      {displayName}
+                                    </div>
+                                    <div className={`text-[11px] truncate ${isHighlighted ? 'text-slate-300' : 'text-slate-500'}`}>
+                                      <span className="font-mono font-bold">{staff.employeeId}</span>
+                                      {staff.departmentName ? ` · ${staff.departmentName}` : ''}
+                                    </div>
+                                  </div>
+                                </div>
+                                <span className={`px-2 py-0.5 rounded-lg text-[10px] font-bold shrink-0 ${
+                                  isHighlighted ? 'bg-emerald-500 text-slate-950' : 'bg-slate-100 text-slate-600'
+                                }`}>
+                                  Select
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="px-3.5 py-1.5 bg-slate-50 border-t border-slate-100 text-[10px] font-medium text-slate-500 flex items-center justify-between">
+                          <span>
+                            Showing {customerSearchResults.matches.length} of {customerSearchResults.total} matching employee{customerSearchResults.total === 1 ? '' : 's'}
+                          </span>
+                          <span>↑↓ Navigate · Enter or Click to select</span>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="px-4 py-3 text-xs text-slate-500 flex items-center gap-2">
+                        <AlertCircle className="h-4 w-4 text-amber-500 shrink-0" />
+                        <span>No employee found matching &ldquo;{customerSearchQuery.trim()}&rdquo;.</span>
+                      </div>
+                    )}
+                  </div>
+                )}
               </form>
 
               {/* Verified Staff Card */}
@@ -3124,14 +3272,27 @@ export default function CanteenScannerTerminal({ onShowReceipt, onShowGatePass }
                     </div>
                   </div>
 
-                  <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 font-bold text-xs flex items-center gap-1">
-                    <CheckCircle2 className="h-3.5 w-3.5" /> Ready
-                  </span>
+                  <div className="flex flex-col items-end gap-1.5">
+                    <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 font-bold text-xs flex items-center gap-1">
+                      <CheckCircle2 className="h-3.5 w-3.5" /> Ready
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedStaff(null);
+                        setCustomerSearchQuery('');
+                        setTimeout(() => customerInputRef.current?.focus(), 50);
+                      }}
+                      className="text-[11px] font-bold text-slate-500 hover:text-slate-900 underline cursor-pointer"
+                    >
+                      Change
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-800 text-xs flex items-center gap-2">
                   <AlertCircle className="h-4 w-4 shrink-0 text-amber-600" />
-                  <span>Please scan the customer's employee badge or type their ID above.</span>
+                  <span>Scan the customer&apos;s employee badge or type their name / ID above to search.</span>
                 </div>
               )}
 
@@ -3203,7 +3364,13 @@ export default function CanteenScannerTerminal({ onShowReceipt, onShowGatePass }
                 <button
                   type="button"
                   disabled={!selectedStaff}
-                  onClick={handleFinalizeCheckout}
+                  onClick={() => {
+                    if (cart.length > 0) {
+                      handleFinalizeCheckout();
+                    } else {
+                      setShowCustomerModal(false);
+                    }
+                  }}
                   className={`px-5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shadow-sm ${
                     selectedStaff
                       ? 'bg-slate-900 hover:bg-slate-800 text-white'
@@ -3211,7 +3378,7 @@ export default function CanteenScannerTerminal({ onShowReceipt, onShowGatePass }
                   }`}
                 >
                   <CheckCircle2 className="h-4 w-4" />
-                  Confirm &amp; Complete Checkout
+                  {cart.length > 0 ? 'Confirm & Complete Checkout' : 'Use Selected Customer'}
                 </button>
               </div>
 
