@@ -26,7 +26,9 @@ import {
   RotateCcw,
   Info,
   Calculator,
-  Ban
+  Ban,
+  Trash2,
+  AlertTriangle
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import CanteenZReadingModal from './CanteenZReadingModal';
@@ -45,10 +47,15 @@ export default function CanteenReportsSection({ onShowReceipt, onShowGatePass })
     cashLoans = [],
     cashAdvances = [],
     adminVoidCanteenReceipt,
+    resetCanteenTransactions,
     currentUser,
+    isCanteen,
+    isHR,
     isITAdmin,
     isSuperAdmin
   } = useApp();
+
+  const canResetReports = !currentUser || isCanteen || isHR || isITAdmin || isSuperAdmin;
 
   // Filters & State
   const [activeTabFilter, setActiveTabFilter] = useState('ALL'); // 'ALL' | 'SALES' | 'SALARY_DEDUCTION' | 'POS' | 'VOIDS' | 'GATE_PASSES' | 'Z_READINGS'
@@ -59,6 +66,8 @@ export default function CanteenReportsSection({ onShowReceipt, onShowGatePass })
   const [selectedReceiptDetail, setSelectedReceiptDetail] = useState(null);
   const [selectedZReadingDate, setSelectedZReadingDate] = useState(null);
   const [showZReadingModal, setShowZReadingModal] = useState(false);
+  const [showResetReportModal, setShowResetReportModal] = useState(false);
+  const [isResettingReport, setIsResettingReport] = useState(false);
 
   // Void modal state for Canteen Reports
   const [reportVoidItem, setReportVoidItem] = useState(null);
@@ -473,6 +482,18 @@ export default function CanteenReportsSection({ onShowReceipt, onShowGatePass })
             <Printer className="h-4 w-4 text-slate-950" />
             <span>Print Report</span>
           </button>
+
+          {canResetReports && (
+            <button
+              type="button"
+              onClick={() => setShowResetReportModal(true)}
+              className="h-10 px-3.5 rounded-xl bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-extrabold flex items-center gap-2 border border-rose-500/60 transition cursor-pointer shadow-md"
+              title="Reset Canteen Transaction Reports & Ledger"
+            >
+              <Trash2 className="h-4 w-4 text-white" />
+              <span>Reset Report</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -1283,6 +1304,152 @@ export default function CanteenReportsSection({ onShowReceipt, onShowGatePass })
                 >
                   <Ban className="h-4 w-4" />
                   <span>Confirm Void</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Reset Transaction Report Modal */}
+      {showResetReportModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-lg overflow-hidden">
+            <div className="bg-slate-900 px-6 py-4 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="h-10 w-10 rounded-2xl bg-rose-500/20 border border-rose-500/40 flex items-center justify-center">
+                  <AlertTriangle className="h-5 w-5 text-rose-400" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-white">Reset Transaction Report</h3>
+                  <p className="text-[11px] text-slate-400">
+                    Current records: {canteenReceipts.length} receipts · {(canteenDrawer?.transactions || []).length} drawer logs · {canteenVoidLogs.length} voids
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isResettingReport}
+                onClick={() => setShowResetReportModal(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1.5">
+                <div className="font-extrabold flex items-center gap-1.5">
+                  <Info className="h-4 w-4 text-amber-600 shrink-0" />
+                  <span>Inventory Stocks &amp; Sales Invoices will NOT be affected.</span>
+                </div>
+                <p className="text-[11px] text-amber-800 leading-relaxed">
+                  Recommended: download a CSV backup first before clearing transaction history.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleExportCSV}
+                  className="mt-1 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-amber-100 border border-amber-300 text-[11px] font-bold text-amber-900 transition cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Export CSV Backup First</span>
+                </button>
+              </div>
+
+              <div className="space-y-2.5">
+                {/* Option 1: Reset All Transaction Report Data */}
+                <button
+                  type="button"
+                  disabled={isResettingReport}
+                  onClick={async () => {
+                    if (
+                      window.confirm(
+                        'RESET TRANSACTION REPORT?\n\nThis will permanently clear ALL POS Receipts, Salary Deductions Ledger, Staff Canteen Balances, Cash Drawer Logs (balance -> ₱0.00), Void Logs, Gate Passes, Personal POs, and Z-Readings.\n\nInventory Stocks and Sales Invoices will remain untouched.\n\nContinue?'
+                      )
+                    ) {
+                      setIsResettingReport(true);
+                      const res = await resetCanteenTransactions({
+                        includeReceipts: true,
+                        includeDeductions: true,
+                        includeDrawer: true,
+                        includeVoids: true,
+                        includeGatePasses: true,
+                        includePOs: true,
+                        includeZReadings: true
+                      });
+                      setIsResettingReport(false);
+                      if (res?.success) {
+                        setShowResetReportModal(false);
+                      }
+                    }
+                  }}
+                  className="w-full text-left p-4 rounded-2xl border-2 border-rose-200 bg-rose-50/70 hover:bg-rose-100/80 disabled:opacity-50 transition cursor-pointer space-y-1"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black text-rose-900 flex items-center gap-1.5">
+                      <Trash2 className="h-4 w-4 text-rose-600" />
+                      <span>Clear ALL Transaction Report Records</span>
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-rose-200 text-rose-900 text-[10px] font-black uppercase">
+                      Full Reset
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-rose-800 leading-relaxed">
+                    Resets Total Sales, Cash Tendered, Salary Deductions, Drawer Cash Fund (₱0.00), Voids, Gate Passes, and Z-Readings back to 0 so you can start a fresh cycle.
+                  </p>
+                </button>
+
+                {/* Option 2: Reset Cash Drawer & Voids Only */}
+                <button
+                  type="button"
+                  disabled={isResettingReport}
+                  onClick={async () => {
+                    if (
+                      window.confirm(
+                        'Reset ONLY Cash Drawer Logs (balance -> ₱0.00) and Void Logs?\n\nPOS Sales Receipts and Salary Deductions will stay intact.'
+                      )
+                    ) {
+                      setIsResettingReport(true);
+                      const res = await resetCanteenTransactions({
+                        includeReceipts: false,
+                        includeDeductions: false,
+                        includeDrawer: true,
+                        includeVoids: true,
+                        includeGatePasses: false,
+                        includePOs: false,
+                        includeZReadings: false
+                      });
+                      setIsResettingReport(false);
+                      if (res?.success) {
+                        setShowResetReportModal(false);
+                      }
+                    }
+                  }}
+                  className="w-full text-left p-4 rounded-2xl border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-50 transition cursor-pointer space-y-1"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black text-slate-900 flex items-center gap-1.5">
+                      <RotateCcw className="h-4 w-4 text-slate-700" />
+                      <span>Reset Cash Drawer &amp; Void Logs Only</span>
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-slate-200 text-slate-800 text-[10px] font-bold uppercase">
+                      Keep Sales
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    Clears Cash Drawer Fund logs (resets to ₱0.00) and Void audit logs while preserving all POS Sales Receipts and Salary Deductions.
+                  </p>
+                </button>
+              </div>
+
+              <div className="flex items-center justify-end pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={isResettingReport}
+                  onClick={() => setShowResetReportModal(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 transition cursor-pointer"
+                >
+                  {isResettingReport ? 'Resetting...' : 'Cancel'}
                 </button>
               </div>
             </div>

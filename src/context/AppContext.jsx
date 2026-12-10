@@ -4779,6 +4779,99 @@ export function AppProvider({ children }) {
     return { success: true };
   };
 
+  const resetCanteenTransactions = async (options = {}) => {
+    if (currentUser && !isCanteen && !isHR && !isITAdmin && !isSuperAdmin) {
+      showToast('Access Denied: Only Canteen Management or Administrators can reset Transaction Reports.', 'error');
+      return { success: false, error: 'Access Denied' };
+    }
+
+    const {
+      includeReceipts = true,
+      includeDeductions = true,
+      includeDrawer = true,
+      includeVoids = true,
+      includeGatePasses = true,
+      includePOs = false,
+      includeZReadings = true
+    } = options;
+
+    if (syncState.status !== 'OFFLINE_READONLY' && api.resetCanteenTransactions) {
+      if (!getStoredToken()) {
+        showToast('Session expired: Please Sign Out and Sign In again before resetting Transaction Reports.', 'error');
+        return { success: false, error: 'Authentication required' };
+      }
+      try {
+        await api.resetCanteenTransactions({
+          includeReceipts,
+          includeDeductions,
+          includeDrawer,
+          includeVoids,
+          includeGatePasses
+        });
+      } catch (err) {
+        console.error('[RESET CANTEEN TRANSACTIONS ERROR]', err);
+        showToast(`Failed to reset Transaction Report on server: ${err.message}`, 'error');
+        return { success: false, error: err.message };
+      }
+    }
+
+    if (includeReceipts) {
+      setCanteenReceipts([]);
+      try { localStorage.setItem('nkb_canteen_receipts', JSON.stringify([])); } catch (e) {}
+    }
+
+    if (includeDeductions) {
+      setCanteenDeductionsLedger([]);
+      setCanteenLedgerBalances([]);
+      try {
+        localStorage.setItem('nkb_canteen_deductions_ledger', JSON.stringify([]));
+        localStorage.setItem('nkb_canteen_ledger_balances', JSON.stringify([]));
+      } catch (e) {}
+    }
+
+    if (includeDrawer) {
+      setCanteenDrawer(prev => {
+        const cleared = {
+          ...(prev || {}),
+          balance: 0,
+          openingCash: 0,
+          transactions: [],
+          lastUpdated: new Date().toISOString()
+        };
+        try { localStorage.setItem('nkb_hr_canteen_drawer', JSON.stringify(cleared)); } catch (e) {}
+        return cleared;
+      });
+    }
+
+    if (includeVoids) {
+      setCanteenVoidLogs([]);
+      try { localStorage.setItem('nkb_canteen_void_logs', JSON.stringify([])); } catch (e) {}
+    }
+
+    if (includeGatePasses) {
+      setCanteenGatePasses([]);
+      try { localStorage.setItem('nkb_canteen_gate_passes', JSON.stringify([])); } catch (e) {}
+    }
+
+    if (includePOs) {
+      setPersonalPurchaseOrders([]);
+      try { localStorage.setItem('nkb_canteen_pos', JSON.stringify([])); } catch (e) {}
+    }
+
+    if (includeZReadings) {
+      setCanteenZReadings([]);
+      try { localStorage.setItem('nkb_canteen_z_readings', JSON.stringify([])); } catch (e) {}
+    }
+
+    showToast(
+      includeReceipts
+        ? 'Transaction Report reset complete! All receipts, salary deductions, drawer logs, and audit entries cleared.'
+        : 'Selected Transaction Report logs cleared.',
+      'success'
+    );
+    return { success: true };
+  };
+
   const openCanteenDrawer = async (openingCash = 0) => {
     try {
       const cashierId = currentUser?.staffId || currentUser?.employeeId || 'pos-cashier';
@@ -6360,6 +6453,7 @@ export function AppProvider({ children }) {
         recordCanteenSalesInvoice,
         deleteCanteenSalesInvoice,
         resetAllSalesInvoices,
+        resetCanteenTransactions,
         addSupplyItem,
         updateSupplyItem,
         resetSupplyStock,

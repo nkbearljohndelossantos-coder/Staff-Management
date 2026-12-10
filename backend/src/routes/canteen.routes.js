@@ -20,6 +20,7 @@ import {
   createSalesInvoice,
   deleteSalesInvoice,
   resetSalesInvoices,
+  resetCanteenTransactions,
   getMfgProducts,
   createMfgProduct
 } from '../controllers/canteenController.js';
@@ -47,6 +48,7 @@ router.post('/inventory', requireRole(...CANTEEN_ROLES), createInventoryItem);
 // POS & Receipts
 router.get('/receipts', getReceipts);
 router.post('/receipts', createReceipt);
+router.post('/transactions/reset', requireRole(...CANTEEN_ROLES), resetCanteenTransactions);
 
 // Deductions & Balances
 router.get('/deductions', getDeductionsLedger);

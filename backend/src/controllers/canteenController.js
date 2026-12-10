@@ -914,6 +914,78 @@ export const resetSalesInvoices = async (req, res) => {
   }
 };
 
+export const resetCanteenTransactions = async (req, res) => {
+  const client = await getClient();
+  try {
+    await client.query('BEGIN');
+
+    const includeReceipts = req.body?.includeReceipts !== false;
+    const includeDeductions = req.body?.includeDeductions !== false;
+    const includeDrawer = req.body?.includeDrawer !== false;
+    const includeVoids = req.body?.includeVoids !== false;
+    const includeGatePasses = req.body?.includeGatePasses !== false;
+
+    const deleted = {
+      receiptItems: 0,
+      receipts: 0,
+      deductionsLedger: 0,
+      ledgerBalances: 0,
+      drawerTransactions: 0,
+      drawerSessionsReset: 0,
+      voidLogs: 0,
+      gatePasses: 0
+    };
+
+    if (includeReceipts) {
+      const riDel = await client.query('DELETE FROM canteen_receipt_items');
+      const rDel = await client.query('DELETE FROM canteen_receipts');
+      deleted.receiptItems = riDel.rowCount || 0;
+      deleted.receipts = rDel.rowCount || 0;
+    }
+
+    if (includeDeductions) {
+      const dedDel = await client.query('DELETE FROM canteen_deductions_ledger');
+      const balDel = await client.query('DELETE FROM canteen_ledger_balances');
+      deleted.deductionsLedger = dedDel.rowCount || 0;
+      deleted.ledgerBalances = balDel.rowCount || 0;
+    }
+
+    if (includeDrawer) {
+      const dtxDel = await client.query('DELETE FROM canteen_drawer_transactions');
+      const dsRes = await client.query(
+        "UPDATE canteen_drawer_sessions SET opening_cash = 0, current_balance = 0 WHERE status = 'OPEN'"
+      );
+      deleted.drawerTransactions = dtxDel.rowCount || 0;
+      deleted.drawerSessionsReset = dsRes.rowCount || 0;
+    }
+
+    if (includeVoids) {
+      const vDel = await client.query('DELETE FROM canteen_void_logs');
+      deleted.voidLogs = vDel.rowCount || 0;
+    }
+
+    if (includeGatePasses) {
+      const gpDel = await client.query('DELETE FROM canteen_gate_passes');
+      deleted.gatePasses = gpDel.rowCount || 0;
+    }
+
+    await client.query('COMMIT');
+    res.json({
+      success: true,
+      deleted,
+      message: includeReceipts
+        ? 'Transaction report reset complete: receipts, salary deductions, drawer logs, voids, and gate passes cleared.'
+        : 'Selected transaction report records cleared.'
+    });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    console.error('[CANTEEN RESET_TRANSACTIONS ERROR]', error);
+    res.status(500).json({ success: false, error: 'Failed to reset canteen transactions: ' + error.message });
+  } finally {
+    client.release();
+  }
+};
+
 // ==============================================================================
 // 7. CASH DRAWER TRANSACTIONS
 // ==============================================================================

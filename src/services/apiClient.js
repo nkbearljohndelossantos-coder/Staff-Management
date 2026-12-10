@@ -219,6 +219,17 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ resetStockToZero: Boolean(options.resetStockToZero) })
     }),
+  resetCanteenTransactions: (options = {}) =>
+    apiRequest('/api/canteen/transactions/reset', {
+      method: 'POST',
+      body: JSON.stringify({
+        includeReceipts: options.includeReceipts !== false,
+        includeDeductions: options.includeDeductions !== false,
+        includeDrawer: options.includeDrawer !== false,
+        includeVoids: options.includeVoids !== false,
+        includeGatePasses: options.includeGatePasses !== false
+      })
+    }),
   getActiveDrawer: () => apiRequest('/api/canteen/drawer/active'),
   getDrawerTransactions: () => apiRequest('/api/canteen/drawer/transactions'),
   openDrawer: (cashierId, cashierName, openingCash) =>
