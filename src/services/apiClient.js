@@ -70,6 +70,7 @@ export async function apiRequest(endpoint, options = {}) {
   let response;
   try {
     response = await fetch(url, {
+      cache: 'no-store',
       ...options,
       headers
     });
@@ -232,6 +233,8 @@ export const api = {
     }),
   getActiveDrawer: () => apiRequest('/api/canteen/drawer/active'),
   getDrawerTransactions: () => apiRequest('/api/canteen/drawer/transactions'),
+  getGatePasses: () => apiRequest('/api/canteen/gate-passes'),
+  getVoidLogs: () => apiRequest('/api/canteen/void-logs'),
   openDrawer: (cashierId, cashierName, openingCash) =>
     apiRequest('/api/canteen/drawer/open', {
       method: 'POST',

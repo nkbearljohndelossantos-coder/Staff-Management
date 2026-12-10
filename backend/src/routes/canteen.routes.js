@@ -28,6 +28,14 @@ import { authenticateToken, requireRole } from '../middleware/auth.js';
 
 const router = Router();
 
+// Prevent browser, Service Worker, or proxy caching of live canteen data
+router.use((req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  next();
+});
+
 // Public catalog and live stock reading for POS Terminals & Kiosks
 router.get('/inventory', getInventory);
 // Direct terminal stock & inbound invoice management (accessible for POS terminals & Canteen Hub)

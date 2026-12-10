@@ -38,20 +38,20 @@ export default function CanteenFinancialReportsView({
   // Filter only dates with actual transactions in Daily Matrix
   const [onlyActiveDates, setOnlyActiveDates] = useState(true);
   
-  // Cut-off period selection
-  const [cutoffPreset, setCutoffPreset] = useState('BENCHMARK');
-  const [selectedYear, setSelectedYear] = useState(2026);
-  const [selectedMonth, setSelectedMonth] = useState(5); // 5 = May, 10 = Oct, 11 = Nov
+  // Cut-off period selection (default to LIVE database records so resets & live sales reflect immediately)
+  const [cutoffPreset, setCutoffPreset] = useState('ALL');
+  const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
+  const [selectedMonth, setSelectedMonth] = useState(new Date().getMonth() + 1);
 
   // Self-contained date range state
-  const [startDate, setStartDate] = useState('2026-05-11');
-  const [endDate, setEndDate] = useState('2026-05-25');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
   
   // Self-contained search query
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Data source: 'BENCHMARK' (exact match to screenshots) or 'LIVE' (aggregated from system DB)
-  const [dataSource, setDataSource] = useState('BENCHMARK');
+  // Data source: 'LIVE' (aggregated from live system DB) or 'BENCHMARK' (May reference)
+  const [dataSource, setDataSource] = useState('LIVE');
   
   // Inline edit mode & persistent adjustments stored in localStorage
   const [isEditMode, setIsEditMode] = useState(false);

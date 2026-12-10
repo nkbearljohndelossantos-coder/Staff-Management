@@ -1,4 +1,4 @@
-const CACHE_NAME = 'nkb-portal-cache-v16';
+const CACHE_NAME = 'nkb-portal-cache-v17';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -33,12 +33,17 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
-// Fetch event: network first, fallback to cache
+// Fetch event: NEVER cache /api/* requests; network-first for HTML, cache-first for static assets
 self.addEventListener('fetch', (event) => {
   // Only handle GET requests
   if (event.request.method !== 'GET') return;
 
   const url = new URL(event.request.url);
+
+  // CRITICAL: Never intercept or cache live API calls or cross-origin requests
+  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) {
+    return;
+  }
 
   // For navigation requests (HTML), try network then fallback to cached index.html
   if (event.request.mode === 'navigate') {

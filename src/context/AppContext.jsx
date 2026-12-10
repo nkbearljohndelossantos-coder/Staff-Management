@@ -2326,6 +2326,21 @@ export function AppProvider({ children }) {
           case 'nkb_canteen_receipts':
             if (Array.isArray(parsed)) setCanteenReceipts(parsed);
             break;
+          case 'nkb_hr_canteen_drawer':
+            if (parsed && typeof parsed === 'object') setCanteenDrawer(parsed);
+            break;
+          case 'nkb_canteen_void_logs':
+            if (Array.isArray(parsed)) setCanteenVoidLogs(parsed);
+            break;
+          case 'nkb_canteen_deductions_ledger':
+            if (Array.isArray(parsed)) setCanteenDeductionsLedger(parsed);
+            break;
+          case 'nkb_canteen_ledger_balances':
+            if (Array.isArray(parsed)) setCanteenLedgerBalances(parsed);
+            break;
+          case 'nkb_canteen_z_readings':
+            if (Array.isArray(parsed)) setCanteenZReadings(parsed);
+            break;
           case 'nkb_hr_payruns':
             if (Array.isArray(parsed)) setPayRuns(parsed);
             break;
@@ -2583,7 +2598,9 @@ export function AppProvider({ children }) {
         balancesRes,
         invoicesRes,
         activeDrawerRes,
-        drawerTxRes
+        drawerTxRes,
+        gatePassesRes,
+        voidLogsRes
       ] = await Promise.all([
         api.getStaff(),
         api.getDepartments(),
@@ -2594,7 +2611,9 @@ export function AppProvider({ children }) {
         api.getBalances(),
         api.getSalesInvoices(),
         api.getActiveDrawer().catch(() => null),
-        api.getDrawerTransactions().catch(() => null)
+        api.getDrawerTransactions().catch(() => null),
+        api.getGatePasses ? api.getGatePasses().catch(() => null) : Promise.resolve(null),
+        api.getVoidLogs ? api.getVoidLogs().catch(() => null) : Promise.resolve(null)
       ]);
 
       const counts = {};
@@ -2812,6 +2831,34 @@ export function AppProvider({ children }) {
           transactions: mappedDrawerTxs
         }));
         counts.canteen_drawer_transactions = mappedDrawerTxs.length;
+      }
+
+      if (gatePassesRes && Array.isArray(gatePassesRes.data)) {
+        const mappedPasses = gatePassesRes.data.map(gp => ({
+          ...gp,
+          gatePassNo: gp.gate_pass_no || gp.gatePassNo || gp.id,
+          staffId: gp.staff_id || gp.staffId,
+          staffName: gp.staff_name || gp.staffName || 'Employee',
+          totalAmount: Number(gp.total_amount ?? gp.totalAmount ?? 0),
+          paymentMethod: gp.payment_method || gp.paymentMethod || 'Cash',
+          issuedBy: gp.issued_by || gp.issuedBy || 'Gate Issuer',
+          gateStatus: gp.status || gp.gateStatus || 'Issued',
+          date: gp.created_at || gp.date
+        }));
+        setCanteenGatePasses(mappedPasses);
+        counts.canteen_gate_passes = mappedPasses.length;
+      }
+
+      if (voidLogsRes && Array.isArray(voidLogsRes.data)) {
+        const mappedVoids = voidLogsRes.data.map(v => ({
+          ...v,
+          timestamp: v.voided_at || v.timestamp || v.created_at,
+          amount: Number(v.amount || 0),
+          voidedBy: v.voided_by || v.voidedBy || 'Supervisor',
+          reason: v.reason || ''
+        }));
+        setCanteenVoidLogs(mappedVoids);
+        counts.canteen_void_logs = mappedVoids.length;
       }
 
       const syncTimestamp = new Date().toISOString();
@@ -4861,6 +4908,30 @@ export function AppProvider({ children }) {
     if (includeZReadings) {
       setCanteenZReadings([]);
       try { localStorage.setItem('nkb_canteen_z_readings', JSON.stringify([])); } catch (e) {}
+    }
+
+    if (includeReceipts) {
+      try { localStorage.removeItem('nkb_canteen_financial_adjustments_v1'); } catch (e) {}
+    }
+
+    // Purge any stale /api/ entries from browser Cache Storage (Service Worker defense-in-depth)
+    if (typeof window !== 'undefined' && 'caches' in window) {
+      try {
+        const cacheNames = await window.caches.keys();
+        await Promise.all(
+          cacheNames.map(async (name) => {
+            const cache = await window.caches.open(name);
+            const keys = await cache.keys();
+            await Promise.all(
+              keys
+                .filter((req) => req.url.includes('/api/'))
+                .map((req) => cache.delete(req))
+            );
+          })
+        );
+      } catch (e) {
+        console.warn('[CACHE PURGE WARNING]', e);
+      }
     }
 
     showToast(
