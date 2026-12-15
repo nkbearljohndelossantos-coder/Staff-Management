@@ -53,9 +53,9 @@ if (-not (Test-Path ".env.staging")) {
     Write-Host "[2/4] Created .env.staging from .env.staging.example" -ForegroundColor Green
 }
 
-# 3. Build frontend dist if needed
-if (-not $SkipBuild -and (-not (Test-Path "dist/index.html"))) {
-    Write-Host "[2/4] Building frontend bundle (dist/)..." -ForegroundColor Yellow
+# 3. Always build latest frontend dist unless -SkipBuild is explicitly set
+if (-not $SkipBuild) {
+    Write-Host "[2/4] Building latest frontend bundle (dist/)..." -ForegroundColor Yellow
     npm.cmd run build
 }
 

@@ -22,7 +22,10 @@ import {
   FileText,
   CheckCircle2,
   Clock,
-  Database
+  Database,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { formatCurrency } from '../../utils/payrollCalculations';
@@ -69,8 +72,66 @@ export default function StaffDirectory() {
   const [directoryTab, setDirectoryTab] = useState('active');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedDept, setSelectedDept] = useState('ALL');
+  const [sortField, setSortField] = useState('employeeId'); // 'employeeId' | 'name' | 'department' | 'dateHired' | 'salary'
+  const [sortDir, setSortDir] = useState('asc'); // 'asc' | 'desc'
   const [resignedFilterType, setResignedFilterType] = useState('ALL');
   const [resignedFilterClearance, setResignedFilterClearance] = useState('ALL');
+
+  const handleToggleSort = (field) => {
+    if (sortField === field) {
+      setSortDir(prev => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortField(field);
+      setSortDir(field === 'dateHired' || field === 'salary' ? 'desc' : 'asc');
+    }
+  };
+
+  const renderSortIcon = (field) => {
+    if (sortField !== field) {
+      return <ArrowUpDown className="h-3 w-3 text-slate-400 inline-block ml-1" />;
+    }
+    return sortDir === 'asc'
+      ? <ArrowUp className="h-3 w-3 text-slate-900 inline-block ml-1" />
+      : <ArrowDown className="h-3 w-3 text-slate-900 inline-block ml-1" />;
+  };
+
+  const sortStaffList = (list) => {
+    const dir = sortDir === 'asc' ? 1 : -1;
+    const deptNameById = new Map((departments || []).map(d => [d.id, (d.name || '').toLowerCase()]));
+
+    return [...list].sort((a, b) => {
+      let cmp = 0;
+
+      if (sortField === 'employeeId') {
+        const idA = String(a.employeeId || a.id || '').trim();
+        const idB = String(b.employeeId || b.id || '').trim();
+        cmp = idA.localeCompare(idB, undefined, { numeric: true, sensitivity: 'base' });
+      } else if (sortField === 'name') {
+        const nameA = (formatStaffName(a) || `${a.lastName || ''}, ${a.firstName || ''}`).trim();
+        const nameB = (formatStaffName(b) || `${b.lastName || ''}, ${b.firstName || ''}`).trim();
+        cmp = nameA.localeCompare(nameB, undefined, { sensitivity: 'base' });
+      } else if (sortField === 'department') {
+        const deptA = deptNameById.get(a.departmentId) || (a.departmentName || 'zzz').toLowerCase();
+        const deptB = deptNameById.get(b.departmentId) || (b.departmentName || 'zzz').toLowerCase();
+        cmp = deptA.localeCompare(deptB, undefined, { sensitivity: 'base' });
+      } else if (sortField === 'dateHired') {
+        const tA = new Date(a.dateHired || a.hireDate || 0).getTime() || 0;
+        const tB = new Date(b.dateHired || b.hireDate || 0).getTime() || 0;
+        cmp = tA - tB;
+      } else if (sortField === 'salary') {
+        const sA = Number(a.salaryRate) || Number(a.baseSalary) || 0;
+        const sB = Number(b.salaryRate) || Number(b.baseSalary) || 0;
+        cmp = sA - sB;
+      }
+
+      if (cmp !== 0) return cmp * dir;
+
+      // Secondary tie-breaker: Employee ID natural sort, then Name
+      const fallbackId = String(a.employeeId || '').localeCompare(String(b.employeeId || ''), undefined, { numeric: true, sensitivity: 'base' });
+      if (fallbackId !== 0) return fallbackId;
+      return (formatStaffName(a) || '').localeCompare(formatStaffName(b) || '', undefined, { sensitivity: 'base' });
+    });
+  };
 
   const [badgeModalStaff, setBadgeModalStaff] = useState(null);
   const [formModalStaff, setFormModalStaff] = useState(null);
@@ -90,8 +151,8 @@ export default function StaffDirectory() {
 
   const milestones = scanStaffMilestones ? scanStaffMilestones(activeWorkforce, 14) : { birthdays: [], anniversaries: [] };
 
-  // Filter active staff
-  const filteredStaff = activeWorkforce.filter(s => {
+  // Filter & sort active staff
+  const filteredStaff = sortStaffList(activeWorkforce.filter(s => {
     const q = searchQuery.toLowerCase();
     const uname = getStaffUsername(s);
     const matchesSearch =
@@ -108,10 +169,10 @@ export default function StaffDirectory() {
     const matchesDept = selectedDept === 'ALL' || s.departmentId === selectedDept;
 
     return matchesSearch && matchesDept;
-  });
+  }));
 
-  // Filter resigned workers
-  const filteredResignedStaff = resignedWorkforce.filter(s => {
+  // Filter & sort resigned workers
+  const filteredResignedStaff = sortStaffList(resignedWorkforce.filter(s => {
     const q = searchQuery.toLowerCase();
     const uname = getStaffUsername(s);
     const rec = s.resignationRecord || {};
@@ -130,7 +191,7 @@ export default function StaffDirectory() {
     const matchesClearance = resignedFilterClearance === 'ALL' || (rec.clearanceStatus || 'Pending Clearance') === resignedFilterClearance;
 
     return matchesSearch && matchesDept && matchesType && matchesClearance;
-  });
+  }));
 
   const totalPayrollBudget = activeWorkforce.reduce((acc, s) => {
     const rate = Number(s.salaryRate) || Number(s.baseSalary) || 0;
@@ -438,6 +499,32 @@ export default function StaffDirectory() {
             </select>
           </div>
 
+          {/* Sort Staff & Employee ID Control */}
+          <div className="flex items-center gap-1.5 w-full sm:w-auto">
+            <ArrowUpDown className="h-4 w-4 text-slate-400 shrink-0" />
+            <select
+              value={`${sortField}:${sortDir}`}
+              onChange={(e) => {
+                const [field, dir] = e.target.value.split(':');
+                setSortField(field);
+                setSortDir(dir);
+              }}
+              className="h-10 px-3 rounded-xl bg-slate-50 border border-slate-300 text-xs font-semibold text-slate-700 outline-none focus:bg-white focus:ring-2 focus:ring-slate-900 cursor-pointer"
+              title="Sort staff directory by Employee ID, Name, Department, Date Hired, or Salary"
+            >
+              <option value="employeeId:asc">Sort: Employee ID (A–Z / 0–9)</option>
+              <option value="employeeId:desc">Sort: Employee ID (Z–A / 9–0)</option>
+              <option value="name:asc">Sort: Staff Name (A → Z)</option>
+              <option value="name:desc">Sort: Staff Name (Z → A)</option>
+              <option value="department:asc">Sort: Department (A → Z)</option>
+              <option value="department:desc">Sort: Department (Z → A)</option>
+              <option value="dateHired:desc">Sort: Date Hired (Newest)</option>
+              <option value="dateHired:asc">Sort: Date Hired (Oldest)</option>
+              <option value="salary:desc">Sort: Salary (High → Low)</option>
+              <option value="salary:asc">Sort: Salary (Low → High)</option>
+            </select>
+          </div>
+
           {/* Resigned Filters */}
           {directoryTab === 'resigned' && (
             <>
@@ -535,11 +622,41 @@ export default function StaffDirectory() {
             <table className="w-full text-left text-xs text-slate-700">
               <thead className="bg-slate-50 text-slate-600 uppercase font-bold text-[10px] tracking-wider border-b border-slate-200">
                 <tr>
-                  <th className="py-3 px-4">Employee</th>
-                  <th className="py-3 px-4">Generated ID &amp; Barcode</th>
-                  <th className="py-3 px-4">Position &amp; Department</th>
-                  <th className="py-3 px-4">Date Hired</th>
-                  <th className="py-3 px-4">Salary Rate &amp; Filed Basis</th>
+                  <th
+                    onClick={() => handleToggleSort('name')}
+                    className="py-3 px-4 cursor-pointer select-none hover:bg-slate-100 hover:text-slate-900 transition"
+                    title="Click to sort by Staff Name"
+                  >
+                    Employee {renderSortIcon('name')}
+                  </th>
+                  <th
+                    onClick={() => handleToggleSort('employeeId')}
+                    className="py-3 px-4 cursor-pointer select-none hover:bg-slate-100 hover:text-slate-900 transition"
+                    title="Click to sort by Employee ID"
+                  >
+                    Generated ID &amp; Barcode {renderSortIcon('employeeId')}
+                  </th>
+                  <th
+                    onClick={() => handleToggleSort('department')}
+                    className="py-3 px-4 cursor-pointer select-none hover:bg-slate-100 hover:text-slate-900 transition"
+                    title="Click to sort by Department"
+                  >
+                    Position &amp; Department {renderSortIcon('department')}
+                  </th>
+                  <th
+                    onClick={() => handleToggleSort('dateHired')}
+                    className="py-3 px-4 cursor-pointer select-none hover:bg-slate-100 hover:text-slate-900 transition"
+                    title="Click to sort by Date Hired"
+                  >
+                    Date Hired {renderSortIcon('dateHired')}
+                  </th>
+                  <th
+                    onClick={() => handleToggleSort('salary')}
+                    className="py-3 px-4 cursor-pointer select-none hover:bg-slate-100 hover:text-slate-900 transition"
+                    title="Click to sort by Salary Rate"
+                  >
+                    Salary Rate &amp; Filed Basis {renderSortIcon('salary')}
+                  </th>
                   <th className="py-3 px-4 text-center">201 Files &amp; Pass</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
@@ -814,8 +931,20 @@ export default function StaffDirectory() {
             <table className="w-full text-left text-xs text-slate-700">
               <thead className="bg-slate-50 text-slate-600 uppercase font-bold text-[10px] tracking-wider border-b border-slate-200">
                 <tr>
-                  <th className="py-3 px-4">Resigned Worker</th>
-                  <th className="py-3 px-4">Separation &amp; Dates</th>
+                  <th
+                    onClick={() => handleToggleSort('name')}
+                    className="py-3 px-4 cursor-pointer select-none hover:bg-slate-100 hover:text-slate-900 transition"
+                    title="Click to sort by Resigned Worker Name"
+                  >
+                    Resigned Worker {renderSortIcon('name')}
+                  </th>
+                  <th
+                    onClick={() => handleToggleSort('dateHired')}
+                    className="py-3 px-4 cursor-pointer select-none hover:bg-slate-100 hover:text-slate-900 transition"
+                    title="Click to sort by Hire Date"
+                  >
+                    Separation &amp; Dates {renderSortIcon('dateHired')}
+                  </th>
                   <th className="py-3 px-4">Reason &amp; Rehire Status</th>
                   <th className="py-3 px-4">Clearance &amp; Final Pay</th>
                   <th className="py-3 px-4">Account &amp; 201 Snapshot</th>
