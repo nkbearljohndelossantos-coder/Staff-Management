@@ -6,7 +6,10 @@
   "scripts": {
     "dev": "vite --port 3001",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "staging:up": "powershell -ExecutionPolicy Bypass -File scripts/start_local_staging.ps1",
+    "staging:down": "powershell -ExecutionPolicy Bypass -File scripts/stop_local_staging.ps1",
+    "staging:sync": "python scripts/sync_vps_to_local_staging.py"
   },
   "dependencies": {
     "canvas-confetti": "^1.9.4",
