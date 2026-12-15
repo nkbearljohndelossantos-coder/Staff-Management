@@ -13,6 +13,14 @@ import { authenticateToken, requireRole } from '../middleware/auth.js';
 
 const router = Router();
 
+// Prevent browser or proxy caching of live staff directory updates
+router.use((req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  next();
+});
+
 router.use(authenticateToken);
 
 const STAFF_MANAGEMENT_ROLES = ['admin', 'hr', 'superadmin', 'it_admin', 'ceo', 'coo', 'hr_manager', 'finance'];

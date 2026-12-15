@@ -434,8 +434,13 @@ export function AppProvider({ children }) {
     return INITIAL_PAY_RUNS;
   });
 
-  // Authentication State
+  // Authentication State (Strictly tied to an active non-expired auth token to prevent zombie local-only sessions)
   const [currentUser, setCurrentUser] = useState(() => {
+    const token = getStoredToken();
+    if (!token) {
+      try { localStorage.removeItem('nkb_hr_current_user'); } catch (e) {}
+      return null;
+    }
     const saved = localStorage.getItem('nkb_hr_current_user');
     if (saved) {
       try {
@@ -3070,6 +3075,10 @@ export function AppProvider({ children }) {
             });
           }
         });
+    } else if (localStorage.getItem('nkb_hr_current_user')) {
+      setCurrentUser(null);
+      localStorage.removeItem('nkb_hr_current_user');
+      showToast('Your session expired. Please sign in again so changes sync to all users.', 'error');
     }
 
     const handleSessionExpired = () => {
@@ -3085,6 +3094,51 @@ export function AppProvider({ children }) {
       return () => window.removeEventListener('nkb_auth_session_expired', handleSessionExpired);
     }
   }, []);
+
+  // Cross-User Live Background Sync: automatically picks up staff & inventory updates made on other PCs
+  useEffect(() => {
+    if (!currentUser || !getStoredToken()) return;
+    let lastRefreshAt = Date.now();
+    let isRefreshing = false;
+
+    const silentRefreshSharedData = async (force = false) => {
+      if (isRefreshing) return;
+      const token = getStoredToken();
+      if (!token) {
+        window.dispatchEvent(new CustomEvent('nkb_auth_session_expired'));
+        return;
+      }
+      const now = Date.now();
+      if (!force && now - lastRefreshAt < 15000) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+
+      isRefreshing = true;
+      lastRefreshAt = now;
+      try {
+        await hydrateFromBackend(token);
+      } catch (e) {
+        console.warn('[BACKGROUND LIVE SYNC WARNING]', e);
+      } finally {
+        isRefreshing = false;
+      }
+    };
+
+    const onFocusOrVisible = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        silentRefreshSharedData(false);
+      }
+    };
+
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    const intervalId = setInterval(() => silentRefreshSharedData(true), 60000);
+
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      clearInterval(intervalId);
+    };
+  }, [currentUser]);
 
   // Staff CRUD
   const addStaff = (data) => {
@@ -3124,7 +3178,12 @@ export function AppProvider({ children }) {
     showToast(`Added staff ${formatStaffName(newStaff)} (@${assignedUsername}) with ID ${generatedId}`);
 
     // In production, sync to PostgreSQL backend
-    if (getStoredToken() && syncState.status !== 'OFFLINE_READONLY') {
+    if (syncState.status !== 'OFFLINE_READONLY') {
+      if (!getStoredToken()) {
+        showToast('Session expired! Saved locally only — please Sign In again and click "Update Docker DB" so all users see this staff member.', 'error');
+        if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('nkb_auth_session_expired'));
+        return newStaff;
+      }
       const apiStaffPayload = {
         id: newStaff.id,
         employee_id: newStaff.employeeId,
@@ -3137,8 +3196,8 @@ export function AppProvider({ children }) {
         employment_type: newStaff.employmentType || 'regular',
         department_id: newStaff.departmentId || null,
         position_id: newStaff.positionId || null,
-        hire_date: newStaff.hireDate || null,
-        birth_date: newStaff.birthday || null,
+        hire_date: (newStaff.hireDate || newStaff.dateHired || '').trim() || null,
+        birth_date: (newStaff.birthday || '').trim() || null,
         address: newStaff.address || null,
         tin: newStaff.tin || null,
         sss: newStaff.sssNo || null,
@@ -3151,7 +3210,13 @@ export function AppProvider({ children }) {
           pin: newStaff.pin,
           baseSalary: newStaff.baseSalary,
           salaryRate: newStaff.salaryRate,
-          payFrequency: newStaff.payFrequency
+          salaryRateType: newStaff.salaryRateType || 'monthly',
+          payFrequency: newStaff.payFrequency || 'Semi-Monthly',
+          filedSalary: newStaff.filedSalary,
+          workScheduleType: newStaff.workScheduleType || '6_days',
+          barcodeValue: newStaff.barcodeValue,
+          rawName: newStaff.rawName,
+          notes: newStaff.notes || ''
         }
       };
 
@@ -3206,9 +3271,16 @@ export function AppProvider({ children }) {
     showToast('Staff profile updated successfully.');
 
     // In production, sync to PostgreSQL backend
-    if (getStoredToken() && syncState.status !== 'OFFLINE_READONLY') {
+    if (syncState.status !== 'OFFLINE_READONLY') {
+      if (!getStoredToken()) {
+        showToast('Session expired! Please Sign In again so staff profile updates sync to all users.', 'error');
+        if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('nkb_auth_session_expired'));
+        return;
+      }
       const staffTarget = staffList.find(s => s.id === id || s.employeeId === id) || {};
       const targetBackendId = staffTarget.id || id;
+      const rawHire = cleanData.hireDate !== undefined ? cleanData.hireDate : (cleanData.dateHired !== undefined ? cleanData.dateHired : (staffTarget.hireDate || staffTarget.dateHired));
+      const rawBirth = cleanData.birthday !== undefined ? cleanData.birthday : staffTarget.birthday;
       const apiUpdates = {
         employee_id: cleanData.employeeId || staffTarget.employeeId,
         username: cleanData.username || staffTarget.username,
@@ -3218,10 +3290,10 @@ export function AppProvider({ children }) {
         phone: cleanData.phone !== undefined ? cleanData.phone : staffTarget.phone,
         role: cleanData.role !== undefined ? cleanData.role : staffTarget.role,
         employment_type: cleanData.employmentType !== undefined ? cleanData.employmentType : staffTarget.employmentType,
-        department_id: cleanData.departmentId !== undefined ? cleanData.departmentId : staffTarget.departmentId,
-        position_id: cleanData.positionId !== undefined ? cleanData.positionId : staffTarget.positionId,
-        hire_date: cleanData.hireDate !== undefined ? cleanData.hireDate : staffTarget.hireDate,
-        birth_date: cleanData.birthday !== undefined ? cleanData.birthday : staffTarget.birthday,
+        department_id: (cleanData.departmentId !== undefined ? cleanData.departmentId : staffTarget.departmentId) || null,
+        position_id: (cleanData.positionId !== undefined ? cleanData.positionId : staffTarget.positionId) || null,
+        hire_date: typeof rawHire === 'string' ? (rawHire.trim() || null) : (rawHire || null),
+        birth_date: typeof rawBirth === 'string' ? (rawBirth.trim() || null) : (rawBirth || null),
         address: cleanData.address !== undefined ? cleanData.address : staffTarget.address,
         tin: cleanData.tin !== undefined ? cleanData.tin : staffTarget.tin,
         sss: cleanData.sssNo !== undefined ? cleanData.sssNo : staffTarget.sssNo,
@@ -3248,10 +3320,8 @@ export function AppProvider({ children }) {
       };
       Object.keys(apiUpdates).forEach(k => apiUpdates[k] === undefined && delete apiUpdates[k]);
 
-      api.updateStaff(targetBackendId, apiUpdates).then((res) => {
+      api.updateStaff(targetBackendId, apiUpdates).then(() => {
         console.log('[API UPDATE STAFF SUCCESS] Persisted to Docker PostgreSQL:', targetBackendId);
-      }).catch(err => {
-        console.log('[API UPDATE STAFF SUCCESS] Persisted to Docker PostgreSQL:', id);
       }).catch(err => {
         console.error('[API UPDATE STAFF ERROR]', err);
         showToast(`Warning: Server update error: ${err.message}`, 'error');
@@ -3267,7 +3337,12 @@ export function AppProvider({ children }) {
     setStaffList(prev => prev.filter(s => s.id !== id && s.employeeId !== id));
     showToast('Staff record deleted.', 'info');
 
-    if (getStoredToken() && syncState.status !== 'OFFLINE_READONLY') {
+    if (syncState.status !== 'OFFLINE_READONLY') {
+      if (!getStoredToken()) {
+        showToast('Session expired! Please Sign In again so staff deletion syncs to all users.', 'error');
+        if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('nkb_auth_session_expired'));
+        return;
+      }
       api.deleteStaff(id).then(() => {
         console.log('[API DELETE STAFF SUCCESS] Deleted from Docker PostgreSQL:', id);
       }).catch(err => {
@@ -4372,7 +4447,12 @@ export function AppProvider({ children }) {
 
     setCanteenInventory(prev => [normalizedNewItem, ...prev]);
 
-    if (api.createInventoryItem) {
+    if (api.createInventoryItem && syncState.status !== 'OFFLINE_READONLY') {
+      if (!getStoredToken()) {
+        showToast('Session expired! Please Sign In again so new inventory items save to the live server for all users.', 'error');
+        if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('nkb_auth_session_expired'));
+        return { success: false, item: normalizedNewItem };
+      }
       api.createInventoryItem({
         id: normalizedNewItem.id,
         barcode: normalizedNewItem.barcode || null,
@@ -4392,6 +4472,7 @@ export function AppProvider({ children }) {
         expiration_date: normalizedNewItem.expirationDate || null
       }).catch(err => {
         console.warn('[CANTEEN CREATE INVENTORY BACKEND SYNC WARNING]', err);
+        showToast(`Warning: Inventory item sync error: ${err.message}`, 'error');
       });
     }
 

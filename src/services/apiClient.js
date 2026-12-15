@@ -21,7 +21,7 @@ export const getStoredToken = () => {
   }
 };
 
-export const setStoredToken = (token, expiresInMs = 24 * 60 * 60 * 1000) => {
+export const setStoredToken = (token, expiresInMs = 7 * 24 * 60 * 60 * 1000) => {
   try {
     localStorage.setItem(TOKEN_KEY, token);
     localStorage.setItem(EXPIRY_KEY, String(Date.now() + expiresInMs));

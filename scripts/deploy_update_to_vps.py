@@ -100,11 +100,14 @@ try:
         "docker cp /opt/nkb-manufacturing/dist/. nkb_mfg_frontend:/usr/share/nginx/html/"
     )
 
-    # Hot-reload backend controller into nkb_mfg_backend and restart backend
+    # Hot-reload backend controllers & routes into nkb_mfg_backend and restart backend
     run_cmd(
-        "Update Backend Container Controller & Routes",
+        "Update Backend Container Controllers & Routes",
         "docker cp /opt/nkb-manufacturing/backend/src/controllers/canteenController.js nkb_mfg_backend:/app/src/controllers/canteenController.js && "
         "docker cp /opt/nkb-manufacturing/backend/src/routes/canteen.routes.js nkb_mfg_backend:/app/src/routes/canteen.routes.js 2>/dev/null || true && "
+        "docker cp /opt/nkb-manufacturing/backend/src/controllers/authController.js nkb_mfg_backend:/app/src/controllers/authController.js 2>/dev/null || true && "
+        "docker cp /opt/nkb-manufacturing/backend/src/controllers/staffController.js nkb_mfg_backend:/app/src/controllers/staffController.js 2>/dev/null || true && "
+        "docker cp /opt/nkb-manufacturing/backend/src/routes/staff.routes.js nkb_mfg_backend:/app/src/routes/staff.routes.js 2>/dev/null || true && "
         "docker cp /opt/nkb-manufacturing/backend/src/data/canteenInventory.json nkb_mfg_backend:/app/src/data/canteenInventory.json 2>/dev/null || true"
     )
     run_cmd(

@@ -3,7 +3,7 @@ import jwt from 'jsonwebtoken';
 import { query } from '../config/database.js';
 
 const JWT_SECRET = (process.env.JWT_SECRET && process.env.JWT_SECRET.trim()) || 'dev_secret_key_change_in_prod';
-const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '24h';
+const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
 
 export const login = async (req, res) => {
   try {
