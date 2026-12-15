@@ -26,7 +26,7 @@ if (-not $dockerOk) {
     $desktopExe = "C:\Program Files\Docker\Docker\Docker Desktop.exe"
     if (Test-Path $desktopExe) {
         Write-Host "[1/4] Starting Docker Desktop..." -ForegroundColor Yellow
-        Start-Process $desktopExe
+        Start-Process explorer.exe -ArgumentList "`"$desktopExe`""
         $maxWait = 90
         $elapsed = 0
         while ($elapsed -lt $maxWait) {
